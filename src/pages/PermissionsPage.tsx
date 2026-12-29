@@ -214,9 +214,9 @@ export function PermissionsPage({ onToast }: PermissionsPageProps) {
       if (draftRole !== selectedUser.role) {
         const roleLabels: Record<UserRole, string> = {
           super_admin: 'Super Admin',
-          user_1: 'User 1 — Reception & Appointments',
-          user_2: 'User 2 — Report Entry & Delivery',
-          user_3: 'User 3 — Referral, RP & Accounting',
+          user_1: 'User 1 — Full Operations',
+          user_2: 'User 2 — Full Operations',
+          user_3: 'User 3 — Full Operations',
           custom: 'Custom Role',
         };
         await updateDoc(doc(db, 'users', selectedUser.uid), {
@@ -404,11 +404,11 @@ export function PermissionsPage({ onToast }: PermissionsPageProps) {
                       }`}
                     >
                       {preset === 'user_1'
-                        ? lang === 'bn' ? 'ইউজার ১ (রিসেপশন)' : 'User 1 (Reception)'
+                        ? lang === 'bn' ? 'ইউজার ১ (সব কার্যক্রম)' : 'User 1 (Full Ops)'
                         : preset === 'user_2'
-                        ? lang === 'bn' ? 'ইউজার ২ (রিপোর্ট)' : 'User 2 (Reports)'
+                        ? lang === 'bn' ? 'ইউজার ২ (সব কার্যক্রম)' : 'User 2 (Full Ops)'
                         : preset === 'user_3'
-                        ? lang === 'bn' ? 'ইউজার ৩ (রেফারেল ও হিসাব)' : 'User 3 (Accounts/RP)'
+                        ? lang === 'bn' ? 'ইউজার ৩ (সব কার্যক্রম)' : 'User 3 (Full Ops)'
                         : lang === 'bn' ? 'কাস্টম' : 'Custom'}
                     </button>
                   ))}

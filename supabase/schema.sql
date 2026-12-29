@@ -671,5 +671,19 @@ DROP POLICY IF EXISTS mc_update ON public.monthly_account_closures;
 CREATE POLICY mc_update ON public.monthly_account_closures FOR UPDATE
   USING (public.lb_is_super_admin()) WITH CHECK (public.lb_is_super_admin());
 
--- Allow authenticated RPC execution
+-- Allow authenticated schema/table access (enforced by RLS above; DELETE stays revoked)
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA public TO authenticated;
+REVOKE DELETE ON ALL TABLES IN SCHEMA public FROM anon, authenticated;
+
+-- Allow authenticated RPC & RLS helper execution
+GRANT EXECUTE ON FUNCTION public.lb_current_email() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.lb_is_verified_user() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.lb_is_bootstrap_admin() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.lb_is_super_admin() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.lb_is_active_staff() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.lb_has_module(TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.lb_has_valid_invite() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.lb_is_month_unlocked(TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.next_appointment_serial(TEXT, TEXT, TEXT) TO authenticated;
+
