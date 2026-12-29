@@ -108,7 +108,7 @@ export function LoginPage() {
       ? t.login.inactiveAccount
       : authError === 'EMAIL_UNVERIFIED'
       ? t.login.emailUnverified
-      : localError;
+      : authError || localError;
 
   return (
     <div className="relative min-h-screen overflow-hidden bg-[radial-gradient(circle_at_top_right,#F8AC52_0%,#F47F20_42%,#F26722_100%)] flex flex-col items-center justify-center px-4 py-6 sm:px-6 sm:py-8">

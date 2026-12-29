@@ -5,8 +5,6 @@ import {
   db,
   doc,
   getDoc,
-  handleFirestoreError,
-  OperationType,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -98,6 +96,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const appliedDefaultLangRef = useRef(false);
   const loggedInSessionUidRef = useRef<string | null>(null);
   const sessionInfoRef = useRef<ActiveSessionInfo | null>(null);
+  const loadingProfilePromiseRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
 
   const updateSessionInfo = (next: ActiveSessionInfo | null) => {
     sessionInfoRef.current = next;
@@ -169,29 +168,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             updatedAt: serverTimestamp(),
           });
 
-          const settingsRef = doc(db, 'settings', 'hospital_config');
-          const settingsSnap = await getDoc(settingsRef);
-          if (!settingsSnap.exists()) {
-            await setDoc(settingsRef, {
-              ...DEFAULT_SETTINGS,
-              createdBy: uid,
-              updatedBy: uid,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
+          try {
+            const settingsRef = doc(db, 'settings', 'hospital_config');
+            const settingsSnap = await getDoc(settingsRef);
+            if (!settingsSnap.exists()) {
+              await setDoc(settingsRef, {
+                ...DEFAULT_SETTINGS,
+                createdBy: uid,
+                updatedBy: uid,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            }
+          } catch {
+            // Non-blocking initial settings seed
           }
 
-          await seedDefaultRoleDefinitions({ uid, username: newAdmin.fullName });
+          try {
+            await seedDefaultRoleDefinitions({ uid, username: newAdmin.fullName });
+          } catch {
+            // Non-blocking default role seed
+          }
 
-          await recordAuditLog({
-            actorUid: uid,
-            username: newAdmin.fullName,
-            actionType: 'Create',
-            moduleName: 'users',
-            recordId: uid,
-            previousValue: null,
-            newValue: { email, role: 'super_admin', bootstrap: true },
-          });
+          try {
+            await recordAuditLog({
+              actorUid: uid,
+              username: newAdmin.fullName,
+              actionType: 'Create',
+              moduleName: 'users',
+              recordId: uid,
+              previousValue: null,
+              newValue: { email, role: 'super_admin', bootstrap: true },
+            });
+          } catch {
+            // Non-blocking bootstrap audit log
+          }
 
           userSnap = await getDoc(userRef);
           permSnap = await getDoc(permRef);
@@ -321,8 +332,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       setAuthError(null);
     } catch (error) {
-      handleFirestoreError(error, OperationType.GET, 'users/permissions');
+      const msg =
+        error instanceof Error
+          ? error.message
+          : typeof error === 'object' && error !== null && 'message' in error
+          ? String((error as { message: unknown }).message)
+          : String(error);
+      console.error('Auth profile load error:', msg);
+      setAuthError(msg || 'Failed to load user profile from Supabase.');
     }
+  };
+
+  const runLoadUserProfile = (user: User): Promise<void> => {
+    if (loadingProfilePromiseRef.current?.uid === user.id) {
+      return loadingProfilePromiseRef.current.promise;
+    }
+    const promise = loadUserProfile(user).finally(() => {
+      if (loadingProfilePromiseRef.current?.uid === user.id) {
+        loadingProfilePromiseRef.current = null;
+      }
+    });
+    loadingProfilePromiseRef.current = { uid: user.id, promise };
+    return promise;
   };
 
   useEffect(() => {
@@ -332,31 +363,50 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     let mounted = true;
-    supabase.auth.getSession().then(async ({ data }) => {
-      if (!mounted) return;
-      const user = data.session?.user ?? null;
-      setAuthUser(user);
-      if (user) {
-        setDemoMode(false);
-        await loadUserProfile(user).catch(() => undefined);
-      }
-      if (mounted) setAuthReady(true);
-    });
+    supabase.auth
+      .getSession()
+      .then(async ({ data, error }) => {
+        if (!mounted) return;
+        if (error) {
+          setAuthError(error.message);
+          setAuthReady(true);
+          return;
+        }
+        const user = data.session?.user ?? null;
+        setAuthUser(user);
+        if (user) {
+          setDemoMode(false);
+          await runLoadUserProfile(user);
+        }
+        if (mounted) setAuthReady(true);
+      })
+      .catch((err) => {
+        if (!mounted) return;
+        setAuthError((err as Error)?.message || 'Session initialization error');
+        setAuthReady(true);
+      });
 
-    const { data: sub } = supabase.auth.onAuthStateChange(async (_event, session) => {
+    // IMPORTANT: Never call supabase.from(...) directly inside onAuthStateChange callback
+    // because @supabase/supabase-js v2 holds an internal auth lock during the callback.
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!mounted) return;
       const user = session?.user ?? null;
       setAuthUser(user);
       if (user) {
         setDemoMode(false);
-        await loadUserProfile(user).catch(() => undefined);
+        setTimeout(() => {
+          if (!mounted) return;
+          void runLoadUserProfile(user).finally(() => {
+            if (mounted) setAuthReady(true);
+          });
+        }, 0);
       } else {
         loggedInSessionUidRef.current = null;
         updateSessionInfo(null);
         setUserAccount(null);
         setPermissions(null);
+        setAuthReady(true);
       }
-      if (mounted) setAuthReady(true);
     });
 
     return () => {
@@ -393,11 +443,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       );
     }
     setAuthError(null);
-    const { error } = await supabase.auth.signInWithPassword({
+    const { data, error } = await supabase.auth.signInWithPassword({
       email: email.trim().toLowerCase(),
       password,
     });
     if (error) throw error;
+    if (data.user) {
+      setAuthUser(data.user);
+      await runLoadUserProfile(data.user);
+    }
   };
 
   const signOut = async () => {

@@ -304,17 +304,26 @@ CREATE OR REPLACE FUNCTION public.lb_current_email()
 RETURNS TEXT
 LANGUAGE sql
 STABLE
+SECURITY DEFINER
+SET search_path = public, auth
 AS $$
-  SELECT LOWER(COALESCE(auth.jwt() ->> 'email', ''));
+  SELECT COALESCE(
+    NULLIF(LOWER(COALESCE(auth.jwt() ->> 'email', '')), ''),
+    (SELECT LOWER(u.email) FROM auth.users u WHERE u.id = auth.uid()),
+    ''
+  );
 $$;
 
 CREATE OR REPLACE FUNCTION public.lb_is_verified_user()
 RETURNS BOOLEAN
 LANGUAGE sql
 STABLE
+SECURITY DEFINER
+SET search_path = public, auth
 AS $$
   SELECT auth.uid() IS NOT NULL AND (
-    (auth.jwt() ->> 'email_verified')::boolean IS TRUE
+    COALESCE((auth.jwt() ->> 'email_verified')::boolean, FALSE) IS TRUE
+    OR COALESCE((auth.jwt() -> 'user_metadata' ->> 'email_verified')::boolean, FALSE) IS TRUE
     OR EXISTS (
       SELECT 1 FROM auth.users u
       WHERE u.id = auth.uid() AND u.email_confirmed_at IS NOT NULL
