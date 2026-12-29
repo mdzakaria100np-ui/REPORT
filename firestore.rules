@@ -1,0 +1,1259 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Global Hardened Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'mdzakaria100np@gmail.com';
+    }
+
+    function isSuperAdmin() {
+      return isBootstrapAdmin() || (
+        isVerifiedUser()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'super_admin'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'Active'
+      );
+    }
+
+    function isActiveStaff() {
+      return isBootstrapAdmin() || (
+        isVerifiedUser()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'Active'
+      );
+    }
+
+    function hasModule(moduleKey) {
+      return isSuperAdmin() || (
+        isActiveStaff()
+        && exists(/databases/$(database)/documents/permissions/$(request.auth.uid))
+        && get(/databases/$(database)/documents/permissions/$(request.auth.uid)).data.modules[moduleKey] == true
+      );
+    }
+
+    function hasValidInvite(inviteId) {
+      return isValidId(inviteId)
+        && exists(/databases/$(database)/documents/authorized_emails/$(inviteId))
+        && get(/databases/$(database)/documents/authorized_emails/$(inviteId)).data.email == request.auth.token.email
+        && get(/databases/$(database)/documents/authorized_emails/$(inviteId)).data.status == 'Pending';
+    }
+
+    function hasCreateAudit(data) {
+      return data.createdBy is string
+        && data.createdBy.size() <= 128
+        && data.createdBy == request.auth.uid
+        && data.updatedBy is string
+        && data.updatedBy.size() <= 128
+        && data.updatedBy == request.auth.uid
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function hasUpdateAudit() {
+      return incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+    }
+
+    function isMonthUnlocked(closureDocId) {
+      return isValidId(closureDocId) && (
+        !exists(/databases/$(database)/documents/monthly_account_closures/$(closureDocId))
+        || get(/databases/$(database)/documents/monthly_account_closures/$(closureDocId)).data.status != 'locked'
+      );
+    }
+
+    function twoDigitMonth(m) {
+      return m < 10 ? ('0' + string(m)) : string(m);
+    }
+
+    function expectedClosureId(accountType, y, m) {
+      return accountType + '_' + string(y) + '_' + twoDigitMonth(m);
+    }
+
+    function expectedMonthPrefix(y, m) {
+      return string(y) + '-' + twoDigitMonth(m);
+    }
+
+    // 3. Entity Validation Blueprints
+
+    function isValidUserAccount(data) {
+      return data.keys().hasAll([
+          'uid', 'username', 'fullName', 'email', 'role', 'roleLabel',
+          'staffId', 'inviteId', 'status', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'username', 'fullName', 'email', 'role', 'roleLabel',
+          'staffId', 'inviteId', 'status', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.username is string && data.username.size() >= 2 && data.username.size() <= 80
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.role in ['super_admin', 'user_1', 'user_2', 'user_3', 'custom']
+        && data.roleLabel is string && data.roleLabel.size() <= 80
+        && data.staffId is string && data.staffId.size() <= 64
+        && data.inviteId is string && data.inviteId.size() <= 128
+        && data.status in ['Active', 'Inactive']
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidAuthorizedEmail(data) {
+      return data.keys().hasAll([
+          'email', 'fullName', 'username', 'role', 'roleLabel', 'staffId',
+          'modules', 'status', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email', 'fullName', 'username', 'role', 'roleLabel', 'staffId',
+          'modules', 'status', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
+        && data.username is string && data.username.size() >= 2 && data.username.size() <= 80
+        && data.role in ['super_admin', 'user_1', 'user_2', 'user_3', 'custom']
+        && data.roleLabel is string && data.roleLabel.size() <= 80
+        && data.staffId is string && data.staffId.size() <= 64
+        && data.modules is map
+        && data.status in ['Pending', 'Claimed', 'Revoked']
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidRoleDefinition(data) {
+      return data.keys().hasAll([
+          'roleId', 'nameEn', 'nameBn', 'description', 'defaultModules',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roleId', 'nameEn', 'nameBn', 'description', 'defaultModules',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.roleId)
+        && data.nameEn is string && data.nameEn.size() >= 2 && data.nameEn.size() <= 80
+        && data.nameBn is string && data.nameBn.size() >= 1 && data.nameBn.size() <= 120
+        && data.description is string && data.description.size() <= 300
+        && data.defaultModules is map
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidUserPermission(data) {
+      return data.keys().hasAll([
+          'uid', 'role', 'inviteId', 'modules', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'role', 'inviteId', 'modules', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.role in ['super_admin', 'user_1', 'user_2', 'user_3', 'custom']
+        && data.inviteId is string && data.inviteId.size() <= 128
+        && data.modules is map
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidDoctor(data) {
+      return data.keys().hasAll([
+          'doctorId', 'name', 'specialty', 'degree', 'designation', 'mobile',
+          'chamberDays', 'chamberStartTime', 'chamberEndTime', 'appointmentFee',
+          'status', 'notes', 'isDeleted', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'doctorId', 'name', 'specialty', 'degree', 'designation', 'mobile',
+          'chamberDays', 'chamberStartTime', 'chamberEndTime', 'appointmentFee',
+          'status', 'notes', 'isDeleted', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.doctorId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.specialty is string && data.specialty.size() >= 1 && data.specialty.size() <= 120
+        && data.degree is string && data.degree.size() <= 160
+        && data.designation is string && data.designation.size() <= 120
+        && data.mobile is string && data.mobile.size() >= 6 && data.mobile.size() <= 20
+        && data.chamberDays is list && data.chamberDays.size() <= 7
+        && (data.chamberDays.size() == 0 || data.chamberDays[0] is string)
+        && data.chamberStartTime is string && data.chamberStartTime.size() <= 20
+        && data.chamberEndTime is string && data.chamberEndTime.size() <= 20
+        && data.appointmentFee is number && data.appointmentFee >= 0
+        && data.status in ['Active', 'Inactive']
+        && data.notes is string && data.notes.size() <= 500
+        && data.isDeleted is bool
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidStaff(data) {
+      return data.keys().hasAll([
+          'staffId', 'staffNumber', 'name', 'mobile', 'address', 'designation',
+          'joiningDate', 'status', 'isDeleted', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'staffId', 'staffNumber', 'name', 'mobile', 'address', 'designation',
+          'joiningDate', 'status', 'isDeleted', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.staffId)
+        && data.staffNumber is int && data.staffNumber >= 1
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.mobile is string && data.mobile.size() >= 6 && data.mobile.size() <= 20
+        && data.address is string && data.address.size() <= 250
+        && data.designation is string && data.designation.size() <= 120
+        && data.joiningDate is string && data.joiningDate.size() <= 20
+        && data.status in ['Active', 'Inactive']
+        && data.isDeleted is bool
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidMarketing(data) {
+      return data.keys().hasAll([
+          'marketingId', 'name', 'mobile', 'address', 'joiningDate',
+          'status', 'isDeleted', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'marketingId', 'name', 'mobile', 'address', 'joiningDate',
+          'status', 'isDeleted', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.marketingId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.mobile is string && data.mobile.size() >= 6 && data.mobile.size() <= 20
+        && data.address is string && data.address.size() <= 250
+        && data.joiningDate is string && data.joiningDate.size() <= 20
+        && data.status in ['Active', 'Inactive']
+        && data.isDeleted is bool
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidPatient(data) {
+      return data.keys().hasAll([
+          'patientId', 'name', 'age', 'gender', 'mobile', 'address',
+          'registrationDate', 'isDeleted', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'patientId', 'name', 'age', 'gender', 'mobile', 'address',
+          'registrationDate', 'isDeleted', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.patientId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.age is string && data.age.size() >= 1 && data.age.size() <= 20
+        && data.gender in ['Male', 'Female', 'Other']
+        && data.mobile is string && data.mobile.size() >= 6 && data.mobile.size() <= 20
+        && data.address is string && data.address.size() <= 250
+        && data.registrationDate is string && data.registrationDate.size() <= 20
+        && data.isDeleted is bool
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidAppointment(data) {
+      return data.keys().hasAll([
+          'appointmentId', 'date', 'serialNumber', 'doctorId', 'doctorName',
+          'patientId', 'patientName', 'patientMobile', 'patientAddress',
+          'pcDoctorName', 'staffId', 'staffName', 'marketingId', 'marketingPersonName',
+          'referralSource', 'appointmentFee', 'appointmentStatus', 'attendanceStatus',
+          'notes', 'isDeleted', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'appointmentId', 'date', 'serialNumber', 'serialType', 'doctorId', 'doctorName',
+          'patientId', 'patientName', 'patientMobile', 'patientAddress',
+          'pcDoctorName', 'staffId', 'staffName', 'marketingId', 'marketingPersonName',
+          'referralSource', 'appointmentFee', 'appointmentStatus', 'attendanceStatus',
+          'notes', 'isDeleted', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.appointmentId)
+        && data.date is string && data.date.size() == 10
+        && data.serialNumber is int && data.serialNumber >= 1
+        && (!('serialType' in data) || data.serialType in ['Consultation', 'ReportShow'])
+        && isValidId(data.doctorId)
+        && data.doctorName is string && data.doctorName.size() >= 2 && data.doctorName.size() <= 120
+        && isValidId(data.patientId)
+        && data.patientName is string && data.patientName.size() >= 2 && data.patientName.size() <= 120
+        && data.patientMobile is string && data.patientMobile.size() >= 6 && data.patientMobile.size() <= 20
+        && data.patientAddress is string && data.patientAddress.size() <= 250
+        && data.pcDoctorName is string && data.pcDoctorName.size() <= 120
+        && data.staffId is string && data.staffId.size() <= 64
+        && data.staffName is string && data.staffName.size() <= 120
+        && data.marketingId is string && data.marketingId.size() <= 64
+        && data.marketingPersonName is string && data.marketingPersonName.size() <= 120
+        && data.referralSource in ['PC Doctor', 'Internal Staff', 'Marketing Personnel', 'General/Direct']
+        && data.appointmentFee is number && data.appointmentFee >= 0
+        && data.appointmentStatus in ['Booked', 'Confirmed', 'Cancelled', 'Completed']
+        && data.attendanceStatus in ['Waiting', 'Present', 'Absent']
+        && data.notes is string && data.notes.size() <= 500
+        && data.isDeleted is bool
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidReferral(data) {
+      return data.keys().hasAll([
+          'referralId', 'date', 'patientId', 'patientName', 'patientMobile',
+          'doctorName', 'pcDoctorName', 'staffId', 'staffName', 'marketingId',
+          'marketingPersonName', 'referralSourceType', 'diagnosticTests',
+          'relatedAppointmentId', 'notes', 'submissionStatus', 'isDeleted',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'referralId', 'date', 'patientId', 'patientName', 'patientMobile',
+          'doctorName', 'pcDoctorName', 'staffId', 'staffName', 'marketingId',
+          'marketingPersonName', 'referralSourceType', 'diagnosticTests',
+          'relatedAppointmentId', 'notes', 'submissionStatus', 'isDeleted',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.referralId)
+        && data.date is string && data.date.size() == 10
+        && isValidId(data.patientId)
+        && data.patientName is string && data.patientName.size() >= 2 && data.patientName.size() <= 120
+        && data.patientMobile is string && data.patientMobile.size() >= 6 && data.patientMobile.size() <= 20
+        && data.doctorName is string && data.doctorName.size() <= 120
+        && data.pcDoctorName is string && data.pcDoctorName.size() <= 120
+        && data.staffId is string && data.staffId.size() <= 64
+        && data.staffName is string && data.staffName.size() <= 120
+        && data.marketingId is string && data.marketingId.size() <= 64
+        && data.marketingPersonName is string && data.marketingPersonName.size() <= 120
+        && data.referralSourceType in ['PC Doctor', 'Internal Staff', 'Marketing Personnel', 'General/Direct']
+        && data.diagnosticTests is string && data.diagnosticTests.size() <= 300
+        && data.relatedAppointmentId is string && data.relatedAppointmentId.size() <= 64
+        && data.notes is string && data.notes.size() <= 500
+        && data.submissionStatus in ['Not Submitted', 'Submitted', 'Verified', 'Cancelled']
+        && data.isDeleted is bool
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidRpRecord(data) {
+      return data.keys().hasAll([
+          'rpId', 'referralId', 'date', 'patientId', 'patientName', 'patientMobile',
+          'referralSourceType', 'sourcePersonName', 'diagnosticTests', 'rpStatus',
+          'submittedBy', 'verifiedBy', 'notes', 'isDeleted',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'rpId', 'referralId', 'date', 'patientId', 'patientName', 'patientMobile',
+          'referralSourceType', 'sourcePersonName', 'diagnosticTests', 'rpStatus',
+          'submittedBy', 'verifiedBy', 'notes', 'isDeleted',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.rpId)
+        && isValidId(data.referralId)
+        && data.date is string && data.date.size() == 10
+        && isValidId(data.patientId)
+        && data.patientName is string && data.patientName.size() >= 2 && data.patientName.size() <= 120
+        && data.patientMobile is string && data.patientMobile.size() >= 6 && data.patientMobile.size() <= 20
+        && data.referralSourceType in ['PC Doctor', 'Internal Staff', 'Marketing Personnel', 'General/Direct']
+        && data.sourcePersonName is string && data.sourcePersonName.size() <= 120
+        && data.diagnosticTests is string && data.diagnosticTests.size() <= 300
+        && data.rpStatus in ['Not Submitted', 'Submitted', 'Verified', 'Cancelled']
+        && data.submittedBy is string && data.submittedBy.size() <= 120
+        && data.verifiedBy is string && data.verifiedBy.size() <= 120
+        && data.notes is string && data.notes.size() <= 500
+        && data.isDeleted is bool
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidReportEntry(data) {
+      return data.keys().hasAll([
+          'entryId', 'date', 'reportId', 'patientId', 'patientName', 'patientMobile',
+          'reportCategory', 'reportType', 'receivedBy', 'deliveredBy',
+          'currentStatus', 'remarks', 'isDeleted',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'entryId', 'date', 'reportId', 'patientId', 'patientName', 'patientMobile',
+          'reportCategory', 'reportType', 'receivedBy', 'deliveredBy',
+          'currentStatus', 'remarks', 'isDeleted',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.entryId)
+        && data.date is string && data.date.size() == 10
+        && isValidId(data.reportId)
+        && isValidId(data.patientId)
+        && data.patientName is string && data.patientName.size() >= 2 && data.patientName.size() <= 120
+        && data.patientMobile is string && data.patientMobile.size() >= 6 && data.patientMobile.size() <= 20
+        && data.reportCategory in ['Lab', 'Blood', 'X-Ray', 'ECG', 'Ultrasound', 'Echo', 'CT Scan', 'OPG', 'Hospital', 'Other']
+        && data.reportType is string && data.reportType.size() >= 1 && data.reportType.size() <= 160
+        && data.receivedBy is string && data.receivedBy.size() >= 1 && data.receivedBy.size() <= 120
+        && data.deliveredBy is string && data.deliveredBy.size() <= 120
+        && data.currentStatus in ['Received', 'Pending', 'Delivered', 'Cancelled']
+        && data.remarks is string && data.remarks.size() <= 500
+        && data.isDeleted is bool
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidReportDelivery(data) {
+      return data.keys().hasAll([
+          'deliveryId', 'deliveryDate', 'deliveryTime', 'reportId', 'patientId',
+          'patientName', 'patientMobile', 'reportCategory', 'reportType',
+          'receivedBy', 'deliveredBy', 'deliveryMethod', 'whatsappRecipient',
+          'whatsappConfirmationStatus', 'deliveryStatus', 'notes', 'isDeleted',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'deliveryId', 'deliveryDate', 'deliveryTime', 'reportId', 'patientId',
+          'patientName', 'patientMobile', 'reportCategory', 'reportType',
+          'receivedBy', 'deliveredBy', 'deliveryMethod', 'whatsappRecipient',
+          'whatsappConfirmationStatus', 'deliveryStatus', 'notes', 'isDeleted',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.deliveryId)
+        && data.deliveryDate is string && data.deliveryDate.size() <= 20
+        && data.deliveryTime is string && data.deliveryTime.size() <= 20
+        && isValidId(data.reportId)
+        && isValidId(data.patientId)
+        && data.patientName is string && data.patientName.size() >= 2 && data.patientName.size() <= 120
+        && data.patientMobile is string && data.patientMobile.size() >= 6 && data.patientMobile.size() <= 20
+        && data.reportCategory in ['Lab', 'Blood', 'X-Ray', 'ECG', 'Ultrasound', 'Echo', 'CT Scan', 'OPG', 'Hospital', 'Other']
+        && data.reportType is string && data.reportType.size() >= 1 && data.reportType.size() <= 160
+        && data.receivedBy is string && data.receivedBy.size() >= 1 && data.receivedBy.size() <= 120
+        && data.deliveredBy is string && data.deliveredBy.size() <= 120
+        && data.deliveryMethod in ['Direct Counter Delivery', 'WhatsApp Delivery']
+        && data.whatsappRecipient is string && data.whatsappRecipient.size() <= 20
+        && data.whatsappConfirmationStatus in ['Not Applicable', 'Pending External Confirmation', 'Confirmed by Staff']
+        && data.deliveryStatus in ['Pending', 'Delivered', 'Cancelled']
+        && (data.deliveryStatus != 'Delivered' || (data.deliveredBy.size() >= 2 && data.deliveryTime.size() >= 3))
+        && data.notes is string && data.notes.size() <= 500
+        && data.isDeleted is bool
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidPhoneCall(data) {
+      return data.keys().hasAll([
+          'callId', 'date', 'time', 'callerName', 'mobile', 'subject',
+          'doctorName', 'reportId', 'handledBy', 'details', 'followUpRequired',
+          'followUpDate', 'callStatus', 'isDeleted',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'callId', 'date', 'time', 'callerName', 'mobile', 'subject',
+          'doctorName', 'reportId', 'handledBy', 'details', 'followUpRequired',
+          'followUpDate', 'callStatus', 'isDeleted',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.callId)
+        && data.date is string && data.date.size() == 10
+        && data.time is string && data.time.size() <= 20
+        && data.callerName is string && data.callerName.size() >= 2 && data.callerName.size() <= 120
+        && data.mobile is string && data.mobile.size() >= 6 && data.mobile.size() <= 20
+        && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 200
+        && data.doctorName is string && data.doctorName.size() <= 120
+        && data.reportId is string && data.reportId.size() <= 64
+        && data.handledBy is string && data.handledBy.size() >= 2 && data.handledBy.size() <= 120
+        && data.details is string && data.details.size() <= 1000
+        && data.followUpRequired is bool
+        && data.followUpDate is string && data.followUpDate.size() <= 20
+        && data.callStatus in ['Open', 'Pending Follow-Up', 'Resolved', 'Closed']
+        && data.isDeleted is bool
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidTestCategory(data) {
+      return data.keys().hasAll([
+          'categoryId', 'nameEn', 'nameBn', 'sortOrder', 'status',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'categoryId', 'nameEn', 'nameBn', 'sortOrder', 'status',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.categoryId)
+        && data.nameEn is string && data.nameEn.size() >= 1 && data.nameEn.size() <= 80
+        && data.nameBn is string && data.nameBn.size() >= 1 && data.nameBn.size() <= 120
+        && data.sortOrder is int && data.sortOrder >= 0
+        && data.status in ['Active', 'Inactive']
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidTest(data) {
+      return data.keys().hasAll([
+          'testId', 'testName', 'category', 'standardPrice', 'discountAllowance',
+          'effectiveDate', 'status', 'notes', 'isDeleted',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'testId', 'testName', 'category', 'standardPrice', 'discountAllowance',
+          'effectiveDate', 'status', 'notes', 'isDeleted',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.testId)
+        && data.testName is string && data.testName.size() >= 2 && data.testName.size() <= 160
+        && data.category in ['Lab', 'Blood', 'X-Ray', 'ECG', 'Ultrasound', 'Echo', 'CT Scan', 'OPG', 'Hospital', 'Other']
+        && data.standardPrice is number && data.standardPrice >= 0
+        && data.discountAllowance is number && data.discountAllowance >= 0
+        && data.effectiveDate is string && data.effectiveDate.size() <= 20
+        && data.status in ['Active', 'Inactive']
+        && data.notes is string && data.notes.size() <= 500
+        && data.isDeleted is bool
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidPriceHistory(data) {
+      return data.keys().hasAll([
+          'historyId', 'testId', 'testName', 'category', 'previousPrice',
+          'newPrice', 'previousDiscountAllowance', 'newDiscountAllowance',
+          'effectiveDate', 'changedBy', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'historyId', 'testId', 'testName', 'category', 'previousPrice',
+          'newPrice', 'previousDiscountAllowance', 'newDiscountAllowance',
+          'effectiveDate', 'changedBy', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.historyId)
+        && isValidId(data.testId)
+        && data.testName is string && data.testName.size() >= 2 && data.testName.size() <= 160
+        && data.category is string && data.category.size() <= 64
+        && data.previousPrice is number && data.previousPrice >= 0
+        && data.newPrice is number && data.newPrice >= 0
+        && data.previousDiscountAllowance is number && data.previousDiscountAllowance >= 0
+        && data.newDiscountAllowance is number && data.newDiscountAllowance >= 0
+        && data.effectiveDate is string && data.effectiveDate.size() <= 20
+        && data.changedBy is string && data.changedBy.size() >= 2 && data.changedBy.size() <= 120
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidOtRecord(data) {
+      return data.keys().hasAll([
+          'otRecordId', 'date', 'patientId', 'patientName', 'otName',
+          'doctorId', 'doctorName', 'originalPrice', 'discount', 'netAmount',
+          'notes', 'isDeleted', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'otRecordId', 'date', 'patientId', 'patientName', 'otName',
+          'doctorId', 'doctorName', 'originalPrice', 'discount', 'netAmount',
+          'notes', 'isDeleted', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.otRecordId)
+        && data.date is string && data.date.size() == 10
+        && data.patientId is string && data.patientId.size() <= 64
+        && data.patientName is string && data.patientName.size() >= 2 && data.patientName.size() <= 120
+        && data.otName is string && data.otName.size() >= 2 && data.otName.size() <= 160
+        && data.doctorId is string && data.doctorId.size() <= 64
+        && data.doctorName is string && data.doctorName.size() >= 2 && data.doctorName.size() <= 120
+        && data.originalPrice is number && data.originalPrice >= 0
+        && data.discount is number && data.discount >= 0 && data.discount <= data.originalPrice
+        && data.netAmount is number && data.netAmount >= 0
+        && data.netAmount >= (data.originalPrice - data.discount) - 0.01
+        && data.netAmount <= (data.originalPrice - data.discount) + 0.01
+        && data.notes is string && data.notes.size() <= 500
+        && data.isDeleted is bool
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidModalityAccount(data) {
+      return data.keys().hasAll([
+          'entryId', 'date', 'year', 'month', 'closureDocId', 'quantity',
+          'originalAmount', 'discount', 'netTotal', 'notes', 'isDeleted',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'entryId', 'date', 'year', 'month', 'closureDocId', 'quantity',
+          'originalAmount', 'discount', 'netTotal', 'notes', 'isDeleted',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.entryId)
+        && data.date is string && data.date.size() == 10
+        && data.year is int && data.year >= 2020 && data.year <= 2100
+        && data.month is int && data.month >= 1 && data.month <= 12
+        && isValidId(data.closureDocId)
+        && data.quantity is int && data.quantity >= 0
+        && data.originalAmount is number && data.originalAmount >= 0
+        && data.discount is number && data.discount >= 0 && data.discount <= data.originalAmount
+        && data.netTotal is number && data.netTotal >= 0
+        && data.netTotal >= (data.originalAmount - data.discount) - 0.01
+        && data.netTotal <= (data.originalAmount - data.discount) + 0.01
+        && data.notes is string && data.notes.size() <= 500
+        && data.isDeleted is bool
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidMonthlyClosure(data) {
+      return data.keys().hasAll([
+          'closureId', 'accountType', 'year', 'month', 'status', 'preparedBy',
+          'inChargeName', 'approvedBy', 'approvedDate', 'totalQuantity',
+          'totalOriginalAmount', 'totalDiscount', 'totalNetAmount',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'closureId', 'accountType', 'year', 'month', 'status', 'preparedBy',
+          'inChargeName', 'approvedBy', 'approvedDate', 'totalQuantity',
+          'totalOriginalAmount', 'totalDiscount', 'totalNetAmount',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.closureId)
+        && data.accountType in ['ultrasound', 'ecg']
+        && data.year is int && data.year >= 2020 && data.year <= 2100
+        && data.month is int && data.month >= 1 && data.month <= 12
+        && data.status in ['open', 'locked']
+        && data.preparedBy is string && data.preparedBy.size() <= 120
+        && data.inChargeName is string && data.inChargeName.size() <= 120
+        && data.approvedBy is string && data.approvedBy.size() <= 120
+        && data.approvedDate is string && data.approvedDate.size() <= 30
+        && data.totalQuantity is int && data.totalQuantity >= 0
+        && data.totalOriginalAmount is number && data.totalOriginalAmount >= 0
+        && data.totalDiscount is number && data.totalDiscount >= 0 && data.totalDiscount <= data.totalOriginalAmount
+        && data.totalNetAmount is number && data.totalNetAmount >= 0
+        && data.totalNetAmount >= (data.totalOriginalAmount - data.totalDiscount) - 0.05
+        && data.totalNetAmount <= (data.totalOriginalAmount - data.totalDiscount) + 0.05
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+          'logId', 'actorUid', 'username', 'actionType', 'moduleName',
+          'recordId', 'previousValue', 'newValue', 'date', 'time', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'logId', 'actorUid', 'username', 'actionType', 'moduleName',
+          'recordId', 'previousValue', 'newValue', 'date', 'time', 'createdAt'
+        ])
+        && isValidId(data.logId)
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 120
+        && data.actionType in ['Create', 'Edit', 'Archive', 'Approve', 'Finalize', 'Reopen', 'Export', 'Login', 'Logout']
+        && data.moduleName is string && data.moduleName.size() >= 1 && data.moduleName.size() <= 80
+        && data.recordId is string && data.recordId.size() >= 1 && data.recordId.size() <= 128
+        && data.previousValue is string && data.previousValue.size() <= 4000
+        && data.newValue is string && data.newValue.size() <= 4000
+        && data.date is string && data.date.size() <= 20
+        && data.time is string && data.time.size() <= 20
+        && data.createdAt == request.time;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll([
+          'hospitalNameEn', 'hospitalNameBn', 'softwareTitleEn', 'softwareTitleBn',
+          'addressEn', 'addressBn', 'phone', 'defaultLanguage',
+          'inChargeDefaultName', 'whatsappIntegrationNote', 'lastBackupExportAt',
+          'lastBackupExportBy', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'hospitalNameEn', 'hospitalNameBn', 'softwareTitleEn', 'softwareTitleBn',
+          'addressEn', 'addressBn', 'phone', 'defaultLanguage',
+          'inChargeDefaultName', 'whatsappIntegrationNote', 'lastBackupExportAt',
+          'lastBackupExportBy', 'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.hospitalNameEn is string && data.hospitalNameEn.size() >= 2 && data.hospitalNameEn.size() <= 160
+        && data.hospitalNameBn is string && data.hospitalNameBn.size() >= 2 && data.hospitalNameBn.size() <= 200
+        && data.softwareTitleEn is string && data.softwareTitleEn.size() >= 2 && data.softwareTitleEn.size() <= 160
+        && data.softwareTitleBn is string && data.softwareTitleBn.size() >= 2 && data.softwareTitleBn.size() <= 200
+        && data.addressEn is string && data.addressEn.size() <= 250
+        && data.addressBn is string && data.addressBn.size() <= 300
+        && data.phone is string && data.phone.size() <= 40
+        && data.defaultLanguage in ['bn', 'en']
+        && data.inChargeDefaultName is string && data.inChargeDefaultName.size() <= 120
+        && data.whatsappIntegrationNote is string && data.whatsappIntegrationNote.size() <= 300
+        && data.lastBackupExportAt is string && data.lastBackupExportAt.size() <= 40
+        && data.lastBackupExportBy is string && data.lastBackupExportBy.size() <= 120
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    function isValidDailyNotice(data) {
+      return data.keys().hasAll([
+          'noticeId', 'date', 'priority', 'title', 'message',
+          'shift', 'authorName', 'isActive', 'isDeleted',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'noticeId', 'date', 'priority', 'title', 'message',
+          'shift', 'authorName', 'isActive', 'isDeleted',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.noticeId)
+        && data.date is string && data.date.size() >= 8 && data.date.size() <= 10
+        && data.priority in ['Urgent', 'Normal']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.message is string && data.message.size() <= 500
+        && data.shift in ['Morning', 'Evening', 'All Day']
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120
+        && data.isActive is bool
+        && data.isDeleted is bool
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.updatedBy is string && data.updatedBy.size() <= 128;
+    }
+
+    // 4. Collection Rules
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isSuperAdmin() || (isVerifiedUser() && request.auth.uid == userId));
+      allow list: if isSuperAdmin() || (isActiveStaff() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(userId)
+        && isVerifiedUser()
+        && isValidUserAccount(incoming())
+        && hasCreateAudit(incoming())
+        && (
+          isSuperAdmin()
+          || (isBootstrapAdmin() && userId == request.auth.uid && incoming().role == 'super_admin')
+          || (
+            userId == request.auth.uid
+            && hasValidInvite(incoming().inviteId)
+            && incoming().role == get(/databases/$(database)/documents/authorized_emails/$(incoming().inviteId)).data.role
+            && incoming().status == 'Active'
+          )
+        );
+      allow update: if isValidId(userId)
+        && isSuperAdmin()
+        && isValidUserAccount(incoming())
+        && hasUpdateAudit()
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'username', 'fullName', 'email', 'role', 'roleLabel', 'staffId', 'status', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /authorized_emails/{emailKey} {
+      allow get: if isValidId(emailKey) && (
+        isSuperAdmin()
+        || (isVerifiedUser() && resource.data.email == request.auth.token.email)
+      );
+      allow list: if isSuperAdmin() || (isVerifiedUser() && resource.data.email == request.auth.token.email);
+      allow create: if isValidId(emailKey)
+        && isSuperAdmin()
+        && isValidAuthorizedEmail(incoming())
+        && hasCreateAudit(incoming());
+      allow update: if isValidId(emailKey)
+        && isValidAuthorizedEmail(incoming())
+        && hasUpdateAudit()
+        && (
+          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'username', 'role', 'roleLabel', 'staffId', 'modules', 'status', 'updatedBy', 'updatedAt'
+          ]))
+          || (isVerifiedUser()
+            && existing().email == request.auth.token.email
+            && existing().status == 'Pending'
+            && incoming().status == 'Claimed'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedBy', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /roles/{roleId} {
+      allow get: if isValidId(roleId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(roleId)
+        && isSuperAdmin()
+        && isValidRoleDefinition(incoming())
+        && hasCreateAudit(incoming());
+      allow update: if isValidId(roleId)
+        && isSuperAdmin()
+        && isValidRoleDefinition(incoming())
+        && hasUpdateAudit()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nameEn', 'nameBn', 'description', 'defaultModules', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /permissions/{userId} {
+      allow get: if isValidId(userId) && (isSuperAdmin() || (isVerifiedUser() && request.auth.uid == userId));
+      allow list: if isSuperAdmin() || (isActiveStaff() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(userId)
+        && isVerifiedUser()
+        && isValidUserPermission(incoming())
+        && hasCreateAudit(incoming())
+        && (
+          isSuperAdmin()
+          || (isBootstrapAdmin() && userId == request.auth.uid && incoming().role == 'super_admin')
+          || (
+            userId == request.auth.uid
+            && hasValidInvite(incoming().inviteId)
+            && incoming().role == get(/databases/$(database)/documents/authorized_emails/$(incoming().inviteId)).data.role
+            && incoming().modules == get(/databases/$(database)/documents/authorized_emails/$(incoming().inviteId)).data.modules
+          )
+        );
+      allow update: if isValidId(userId)
+        && isSuperAdmin()
+        && isValidUserPermission(incoming())
+        && hasUpdateAudit()
+        && incoming().uid == existing().uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'modules', 'updatedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /doctors/{doctorId} {
+      allow get: if isValidId(doctorId) && (hasModule('doctors') || hasModule('appointments') || hasModule('reports_center') || hasModule('ot_management') || hasModule('referrals'));
+      allow list: if hasModule('doctors') || hasModule('appointments') || hasModule('reports_center') || hasModule('ot_management') || hasModule('referrals');
+      allow create: if isValidId(doctorId)
+        && hasModule('doctors')
+        && isValidDoctor(incoming())
+        && hasCreateAudit(incoming());
+      allow update: if isValidId(doctorId)
+        && hasModule('doctors')
+        && isValidDoctor(incoming())
+        && hasUpdateAudit()
+        && incoming().doctorId == existing().doctorId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'specialty', 'degree', 'designation', 'mobile',
+          'chamberDays', 'chamberStartTime', 'chamberEndTime', 'appointmentFee',
+          'status', 'notes', 'isDeleted', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /staff/{staffId} {
+      allow get: if isValidId(staffId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(staffId)
+        && hasModule('staff')
+        && isValidStaff(incoming())
+        && hasCreateAudit(incoming());
+      allow update: if isValidId(staffId)
+        && hasModule('staff')
+        && isValidStaff(incoming())
+        && hasUpdateAudit()
+        && incoming().staffId == existing().staffId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'staffNumber', 'name', 'mobile', 'address', 'designation',
+          'joiningDate', 'status', 'isDeleted', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /marketing_persons/{marketingId} {
+      allow get: if isValidId(marketingId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(marketingId)
+        && hasModule('marketing')
+        && isValidMarketing(incoming())
+        && hasCreateAudit(incoming());
+      allow update: if isValidId(marketingId)
+        && hasModule('marketing')
+        && isValidMarketing(incoming())
+        && hasUpdateAudit()
+        && incoming().marketingId == existing().marketingId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'mobile', 'address', 'joiningDate', 'status', 'isDeleted', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /patients/{patientId} {
+      allow get: if isValidId(patientId) && (
+        hasModule('patients') || hasModule('appointments') || hasModule('report_entry') || hasModule('report_delivery') || hasModule('referrals') || hasModule('ot_management')
+      );
+      allow list: if hasModule('patients') || hasModule('appointments') || hasModule('report_entry') || hasModule('report_delivery') || hasModule('referrals') || hasModule('ot_management');
+      allow create: if isValidId(patientId)
+        && (hasModule('patients') || hasModule('appointments') || hasModule('report_entry'))
+        && isValidPatient(incoming())
+        && hasCreateAudit(incoming());
+      allow update: if isValidId(patientId)
+        && (hasModule('patients') || hasModule('appointments'))
+        && isValidPatient(incoming())
+        && hasUpdateAudit()
+        && incoming().patientId == existing().patientId
+        && (
+          isSuperAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'age', 'gender', 'mobile', 'address', 'isDeleted', 'updatedBy', 'updatedAt'
+          ])
+        );
+      allow delete: if false;
+    }
+
+    match /appointments/{appointmentDocId} {
+      allow get: if isValidId(appointmentDocId) && (hasModule('appointments') || hasModule('dashboard') || hasModule('reports_center') || hasModule('patients') || hasModule('staff') || hasModule('marketing') || hasModule('referrals'));
+      allow list: if hasModule('appointments') || hasModule('dashboard') || hasModule('reports_center') || hasModule('patients') || hasModule('staff') || hasModule('marketing') || hasModule('referrals');
+      allow create: if isValidId(appointmentDocId)
+        && hasModule('appointments')
+        && isValidAppointment(incoming())
+        && hasCreateAudit(incoming())
+        && exists(/databases/$(database)/documents/doctors/$(incoming().doctorId))
+        && exists(/databases/$(database)/documents/patients/$(incoming().patientId));
+      allow update: if isValidId(appointmentDocId)
+        && hasModule('appointments')
+        && isValidAppointment(incoming())
+        && hasUpdateAudit()
+        && incoming().appointmentId == existing().appointmentId
+        && (
+          isSuperAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'serialType', 'appointmentStatus', 'attendanceStatus', 'notes', 'pcDoctorName',
+            'staffId', 'staffName', 'marketingId', 'marketingPersonName',
+            'referralSource', 'appointmentFee', 'isDeleted', 'updatedBy', 'updatedAt'
+          ])
+        );
+      allow delete: if false;
+    }
+
+    match /referrals/{referralId} {
+      allow get: if isValidId(referralId) && (hasModule('referrals') || hasModule('rp_register') || hasModule('dashboard') || hasModule('reports_center') || hasModule('patients') || hasModule('staff') || hasModule('marketing'));
+      allow list: if hasModule('referrals') || hasModule('rp_register') || hasModule('dashboard') || hasModule('reports_center') || hasModule('patients') || hasModule('staff') || hasModule('marketing');
+      allow create: if isValidId(referralId)
+        && (hasModule('referrals') || hasModule('appointments'))
+        && isValidReferral(incoming())
+        && hasCreateAudit(incoming())
+        && exists(/databases/$(database)/documents/patients/$(incoming().patientId));
+      allow update: if isValidId(referralId)
+        && (hasModule('referrals') || hasModule('rp_register'))
+        && isValidReferral(incoming())
+        && hasUpdateAudit()
+        && incoming().referralId == existing().referralId
+        && (
+          isSuperAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'doctorName', 'pcDoctorName', 'staffId', 'staffName', 'marketingId', 'marketingPersonName',
+            'referralSourceType', 'diagnosticTests', 'notes', 'submissionStatus',
+            'isDeleted', 'updatedBy', 'updatedAt'
+          ])
+        );
+      allow delete: if false;
+    }
+
+    match /rp_records/{rpId} {
+      allow get: if isValidId(rpId) && (hasModule('rp_register') || hasModule('referrals') || hasModule('reports_center'));
+      allow list: if hasModule('rp_register') || hasModule('referrals') || hasModule('reports_center');
+      allow create: if isValidId(rpId)
+        && (hasModule('rp_register') || hasModule('referrals'))
+        && isValidRpRecord(incoming())
+        && hasCreateAudit(incoming());
+      allow update: if isValidId(rpId)
+        && (hasModule('rp_register') || hasModule('referrals'))
+        && isValidRpRecord(incoming())
+        && hasUpdateAudit()
+        && incoming().rpId == existing().rpId
+        && incoming().referralId == existing().referralId
+        && (
+          isSuperAdmin()
+          || (
+            existing().rpStatus != 'Verified'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'referralSourceType', 'sourcePersonName', 'diagnosticTests',
+              'rpStatus', 'submittedBy', 'verifiedBy', 'notes', 'isDeleted',
+              'updatedBy', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /report_entries/{entryDocId} {
+      allow get: if isValidId(entryDocId) && (hasModule('report_entry') || hasModule('report_delivery') || hasModule('dashboard') || hasModule('reports_center') || hasModule('patients') || hasModule('staff'));
+      allow list: if hasModule('report_entry') || hasModule('report_delivery') || hasModule('dashboard') || hasModule('reports_center') || hasModule('patients') || hasModule('staff');
+      allow create: if isValidId(entryDocId)
+        && hasModule('report_entry')
+        && isValidReportEntry(incoming())
+        && hasCreateAudit(incoming());
+      allow update: if isValidId(entryDocId)
+        && (hasModule('report_entry') || hasModule('report_delivery'))
+        && isValidReportEntry(incoming())
+        && hasUpdateAudit()
+        && incoming().entryId == existing().entryId
+        && incoming().reportId == existing().reportId
+        && (
+          isSuperAdmin()
+          || (
+            existing().currentStatus != 'Delivered'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'reportCategory', 'reportType', 'receivedBy', 'deliveredBy',
+              'currentStatus', 'remarks', 'isDeleted', 'updatedBy', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /report_deliveries/{deliveryDocId} {
+      allow get: if isValidId(deliveryDocId) && (hasModule('report_delivery') || hasModule('report_entry') || hasModule('dashboard') || hasModule('reports_center') || hasModule('patients') || hasModule('staff'));
+      allow list: if hasModule('report_delivery') || hasModule('report_entry') || hasModule('dashboard') || hasModule('reports_center') || hasModule('patients') || hasModule('staff');
+      allow create: if isValidId(deliveryDocId)
+        && (hasModule('report_delivery') || hasModule('report_entry'))
+        && isValidReportDelivery(incoming())
+        && hasCreateAudit(incoming());
+      allow update: if isValidId(deliveryDocId)
+        && (hasModule('report_delivery') || hasModule('report_entry'))
+        && isValidReportDelivery(incoming())
+        && hasUpdateAudit()
+        && incoming().deliveryId == existing().deliveryId
+        && incoming().reportId == existing().reportId
+        && (
+          isSuperAdmin()
+          || (
+            existing().deliveryStatus != 'Delivered'
+            && hasModule('report_delivery')
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'deliveryDate', 'deliveryTime', 'deliveredBy', 'deliveryMethod',
+              'whatsappRecipient', 'whatsappConfirmationStatus', 'deliveryStatus',
+              'reportCategory', 'reportType', 'receivedBy',
+              'notes', 'isDeleted', 'updatedBy', 'updatedAt'
+            ])
+          )
+          || (
+            existing().deliveryStatus != 'Delivered'
+            && hasModule('report_entry')
+            && incoming().deliveryStatus != 'Delivered'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'deliveryStatus', 'reportCategory', 'reportType', 'receivedBy',
+              'notes', 'isDeleted', 'updatedBy', 'updatedAt'
+            ])
+          )
+          || (
+            existing().deliveryStatus == 'Delivered'
+            && hasModule('report_delivery')
+            && existing().deliveryMethod == 'WhatsApp Delivery'
+            && incoming().deliveryStatus == 'Delivered'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'whatsappConfirmationStatus', 'notes', 'updatedBy', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /phone_calls/{callId} {
+      allow get: if isValidId(callId) && (hasModule('phone_calls') || hasModule('dashboard') || hasModule('reports_center'));
+      allow list: if hasModule('phone_calls') || hasModule('dashboard') || hasModule('reports_center');
+      allow create: if isValidId(callId)
+        && hasModule('phone_calls')
+        && isValidPhoneCall(incoming())
+        && hasCreateAudit(incoming());
+      allow update: if isValidId(callId)
+        && hasModule('phone_calls')
+        && isValidPhoneCall(incoming())
+        && hasUpdateAudit()
+        && incoming().callId == existing().callId
+        && (
+          isSuperAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'callerName', 'mobile', 'subject', 'doctorName', 'reportId',
+            'handledBy', 'details', 'followUpRequired', 'followUpDate',
+            'callStatus', 'isDeleted', 'updatedBy', 'updatedAt'
+          ])
+        );
+      allow delete: if false;
+    }
+
+    match /test_categories/{categoryId} {
+      allow get: if isValidId(categoryId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(categoryId)
+        && hasModule('test_prices')
+        && isValidTestCategory(incoming())
+        && hasCreateAudit(incoming());
+      allow update: if isValidId(categoryId)
+        && hasModule('test_prices')
+        && isValidTestCategory(incoming())
+        && hasUpdateAudit()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nameEn', 'nameBn', 'sortOrder', 'status', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /tests/{testId} {
+      allow get: if isValidId(testId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(testId)
+        && hasModule('test_prices')
+        && isValidTest(incoming())
+        && hasCreateAudit(incoming());
+      allow update: if isValidId(testId)
+        && hasModule('test_prices')
+        && isValidTest(incoming())
+        && hasUpdateAudit()
+        && incoming().testId == existing().testId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'testName', 'category', 'standardPrice', 'discountAllowance',
+          'effectiveDate', 'status', 'notes', 'isDeleted', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /price_history/{historyId} {
+      allow get: if isValidId(historyId) && (hasModule('test_prices') || isSuperAdmin());
+      allow list: if hasModule('test_prices') || isSuperAdmin();
+      allow create: if isValidId(historyId)
+        && hasModule('test_prices')
+        && isValidPriceHistory(incoming())
+        && hasCreateAudit(incoming());
+      allow update, delete: if false;
+    }
+
+    match /ot_records/{otRecordId} {
+      allow get: if isValidId(otRecordId) && (hasModule('ot_management') || hasModule('dashboard') || hasModule('reports_center'));
+      allow list: if hasModule('ot_management') || hasModule('dashboard') || hasModule('reports_center');
+      allow create: if isValidId(otRecordId)
+        && hasModule('ot_management')
+        && isValidOtRecord(incoming())
+        && hasCreateAudit(incoming());
+      allow update: if isValidId(otRecordId)
+        && hasModule('ot_management')
+        && isValidOtRecord(incoming())
+        && hasUpdateAudit()
+        && incoming().otRecordId == existing().otRecordId
+        && (
+          isSuperAdmin()
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'patientId', 'patientName', 'otName', 'doctorId', 'doctorName',
+            'originalPrice', 'discount', 'netAmount', 'notes',
+            'isDeleted', 'updatedBy', 'updatedAt'
+          ])
+        );
+      allow delete: if false;
+    }
+
+    match /ultrasound_accounts/{entryId} {
+      allow get: if isValidId(entryId) && (hasModule('ultrasound_accounts') || hasModule('dashboard') || hasModule('reports_center'));
+      allow list: if hasModule('ultrasound_accounts') || hasModule('dashboard') || hasModule('reports_center');
+      allow create: if isValidId(entryId)
+        && hasModule('ultrasound_accounts')
+        && isValidModalityAccount(incoming())
+        && incoming().entryId == entryId
+        && incoming().closureDocId == expectedClosureId('ultrasound', incoming().year, incoming().month)
+        && incoming().date.matches('^' + expectedMonthPrefix(incoming().year, incoming().month) + '-[0-9]{2}$')
+        && hasCreateAudit(incoming())
+        && (isSuperAdmin() || isMonthUnlocked(incoming().closureDocId));
+      allow update: if isValidId(entryId)
+        && hasModule('ultrasound_accounts')
+        && isValidModalityAccount(incoming())
+        && hasUpdateAudit()
+        && incoming().entryId == existing().entryId
+        && incoming().closureDocId == expectedClosureId('ultrasound', incoming().year, incoming().month)
+        && incoming().date.matches('^' + expectedMonthPrefix(incoming().year, incoming().month) + '-[0-9]{2}$')
+        && (isSuperAdmin() || (isMonthUnlocked(existing().closureDocId) && isMonthUnlocked(incoming().closureDocId)))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'date', 'year', 'month', 'closureDocId', 'quantity',
+          'originalAmount', 'discount', 'netTotal', 'notes',
+          'isDeleted', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /ecg_accounts/{entryId} {
+      allow get: if isValidId(entryId) && (hasModule('ecg_accounts') || hasModule('dashboard') || hasModule('reports_center'));
+      allow list: if hasModule('ecg_accounts') || hasModule('dashboard') || hasModule('reports_center');
+      allow create: if isValidId(entryId)
+        && hasModule('ecg_accounts')
+        && isValidModalityAccount(incoming())
+        && incoming().entryId == entryId
+        && incoming().closureDocId == expectedClosureId('ecg', incoming().year, incoming().month)
+        && incoming().date.matches('^' + expectedMonthPrefix(incoming().year, incoming().month) + '-[0-9]{2}$')
+        && hasCreateAudit(incoming())
+        && (isSuperAdmin() || isMonthUnlocked(incoming().closureDocId));
+      allow update: if isValidId(entryId)
+        && hasModule('ecg_accounts')
+        && isValidModalityAccount(incoming())
+        && hasUpdateAudit()
+        && incoming().entryId == existing().entryId
+        && incoming().closureDocId == expectedClosureId('ecg', incoming().year, incoming().month)
+        && incoming().date.matches('^' + expectedMonthPrefix(incoming().year, incoming().month) + '-[0-9]{2}$')
+        && (isSuperAdmin() || (isMonthUnlocked(existing().closureDocId) && isMonthUnlocked(incoming().closureDocId)))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'date', 'year', 'month', 'closureDocId', 'quantity',
+          'originalAmount', 'discount', 'netTotal', 'notes',
+          'isDeleted', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /monthly_account_closures/{closureId} {
+      allow get: if isValidId(closureId) && (hasModule('ultrasound_accounts') || hasModule('ecg_accounts') || hasModule('reports_center'));
+      allow list: if hasModule('ultrasound_accounts') || hasModule('ecg_accounts') || hasModule('reports_center');
+      allow create: if isValidId(closureId)
+        && isSuperAdmin()
+        && isValidMonthlyClosure(incoming())
+        && incoming().closureId == closureId
+        && incoming().closureId == expectedClosureId(incoming().accountType, incoming().year, incoming().month)
+        && hasCreateAudit(incoming());
+      allow update: if isValidId(closureId)
+        && isSuperAdmin()
+        && isValidMonthlyClosure(incoming())
+        && hasUpdateAudit()
+        && incoming().closureId == existing().closureId
+        && incoming().closureId == expectedClosureId(incoming().accountType, incoming().year, incoming().month)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'preparedBy', 'inChargeName', 'approvedBy', 'approvedDate',
+          'totalQuantity', 'totalOriginalAmount', 'totalDiscount', 'totalNetAmount',
+          'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && (isSuperAdmin() || hasModule('audit_logs'));
+      allow list: if isSuperAdmin() || hasModule('audit_logs');
+      allow create: if isValidId(logId)
+        && isActiveStaff()
+        && isValidAuditLog(incoming());
+      allow update, delete: if false;
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(settingId)
+        && isSuperAdmin()
+        && isValidSettings(incoming())
+        && hasCreateAudit(incoming());
+      allow update: if isValidId(settingId)
+        && isSuperAdmin()
+        && isValidSettings(incoming())
+        && hasUpdateAudit()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'hospitalNameEn', 'hospitalNameBn', 'softwareTitleEn', 'softwareTitleBn',
+          'addressEn', 'addressBn', 'phone', 'defaultLanguage',
+          'inChargeDefaultName', 'whatsappIntegrationNote', 'lastBackupExportAt',
+          'lastBackupExportBy', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /daily_notices/{noticeId} {
+      allow get: if isValidId(noticeId) && isActiveStaff();
+      allow list: if isActiveStaff();
+      allow create: if isValidId(noticeId)
+        && isActiveStaff()
+        && isValidDailyNotice(incoming())
+        && incoming().noticeId == noticeId
+        && incoming().isDeleted == false
+        && hasCreateAudit(incoming());
+      allow update: if isValidId(noticeId)
+        && isActiveStaff()
+        && isValidDailyNotice(incoming())
+        && incoming().noticeId == existing().noticeId
+        && hasUpdateAudit()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'date', 'priority', 'title', 'message', 'shift',
+          'authorName', 'isActive', 'isDeleted', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+  }
+}

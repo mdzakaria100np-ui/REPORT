@@ -1,0 +1,6 @@
+{
+  "name": "LB Hospital Report Delivery & Counter Management System",
+  "description": "Bilingual reception, doctor appointment, diagnostic report delivery, referral, staff performance, and monthly accounting management system for LB Hospital & Diagnostic Center.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
