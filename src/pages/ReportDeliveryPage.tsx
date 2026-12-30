@@ -3,7 +3,9 @@ import {
   AlertTriangle,
   Archive,
   Calendar,
+  Check,
   CheckCircle2,
+  Clock,
   Copy,
   Edit2,
   Eye,
@@ -19,13 +21,14 @@ import {
   DeliveryMethod,
   DeliveryStatus,
   getReportCategoryLabel,
+  getReportDocKey,
   REPORT_CATEGORY_OPTIONS,
   ReportCategory,
   ReportDelivery,
   WhatsappConfirmStatus,
 } from '../types/hospital';
 import {
-  completeReportDeliverySafe,
+  completeReportDeliveriesBatchSafe,
   softArchiveReportPair,
   updateReportDeliveryAdmin,
   updateWhatsappConfirmation,
@@ -45,6 +48,23 @@ import { PrintReportLayout } from '../components/PrintReportLayout';
 const CATEGORIES: ReportCategory[] = REPORT_CATEGORY_OPTIONS;
 
 type PeriodMode = 'all' | 'daily' | 'monthly';
+
+interface GroupedDelivery {
+  groupKey: string;
+  reportId: string;
+  entryDate: string;
+  effectiveDate: string;
+  items: ReportDelivery[];
+  pendingItems: ReportDelivery[];
+  deliveredItems: ReportDelivery[];
+  cancelledItems: ReportDelivery[];
+  deliveredByNames: string[];
+  methods: DeliveryMethod[];
+  latestDeliveryDate: string;
+  latestDeliveryTime: string;
+  overallStatus: 'Pending' | 'Partial' | 'Delivered' | 'Cancelled';
+  hasPendingWhatsappConfirm: boolean;
+}
 
 interface ReportDeliveryPageProps {
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
@@ -69,7 +89,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
   const defaultMonth = `${curYear}-${String(curMonth).padStart(2, '0')}`;
 
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusTab, setStatusTab] = useState<'ALL' | DeliveryStatus>('Pending');
+  const [statusTab, setStatusTab] = useState<'ALL' | 'Pending' | 'Delivered' | 'Cancelled'>('Pending');
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | ReportCategory>('ALL');
   const [methodFilter, setMethodFilter] = useState<'ALL' | DeliveryMethod>('ALL');
   const [personFilter, setPersonFilter] = useState('ALL');
@@ -77,10 +97,11 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
   const [dateFilter, setDateFilter] = useState(todayStr);
   const [monthFilter, setMonthFilter] = useState(defaultMonth);
 
-  const [activeDeliverItem, setActiveDeliverItem] = useState<ReportDelivery | null>(null);
+  const [activeDeliverGroupKey, setActiveDeliverGroupKey] = useState<string | null>(null);
+  const [selectedDocKeys, setSelectedDocKeys] = useState<string[]>([]);
   const [editingDelivery, setEditingDelivery] = useState<ReportDelivery | null>(null);
-  const [historyItem, setHistoryItem] = useState<ReportDelivery | null>(null);
-  const [confirmArchiveId, setConfirmArchiveId] = useState<string | null>(null);
+  const [historyGroupKey, setHistoryGroupKey] = useState<string | null>(null);
+  const [confirmArchiveKey, setConfirmArchiveKey] = useState<string | null>(null);
   const [printPreview, setPrintPreview] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -110,9 +131,412 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
     notes: '',
   });
 
+  const entryDateByDocKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const e of reportEntries) {
+      map.set(getReportDocKey(e), e.date);
+    }
+    return map;
+  }, [reportEntries]);
+
+  const entryDateByReportId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const e of reportEntries) {
+      const k = e.reportId.trim().toLowerCase();
+      const prev = map.get(k) || '';
+      if (!prev || e.date > prev) map.set(k, e.date);
+    }
+    return map;
+  }, [reportEntries]);
+
+  // All groups (unfiltered by period) for instant modals & exact lookup
+  const allGroups = useMemo<GroupedDelivery[]>(() => {
+    const map = new Map<string, ReportDelivery[]>();
+    for (const d of reportDeliveries) {
+      const key = d.reportId.trim().toLowerCase();
+      const arr = map.get(key) || [];
+      arr.push(d);
+      map.set(key, arr);
+    }
+
+    const groups: GroupedDelivery[] = [];
+    map.forEach((items, groupKey) => {
+      const sorted = [...items].sort((a, b) => a.reportCategory.localeCompare(b.reportCategory));
+      const pendingItems = sorted.filter((i) => i.deliveryStatus === 'Pending');
+      const deliveredItems = sorted.filter((i) => i.deliveryStatus === 'Delivered');
+      const cancelledItems = sorted.filter((i) => i.deliveryStatus === 'Cancelled');
+
+      const entryDate =
+        sorted.reduce((max, i) => {
+          const dt = entryDateByDocKey.get(getReportDocKey(i)) || '';
+          return dt > max ? dt : max;
+        }, '') ||
+        entryDateByReportId.get(groupKey) ||
+        '';
+
+      const latestDelivered = deliveredItems.reduce<ReportDelivery | null>((acc, cur) => {
+        if (!cur.deliveryDate) return acc;
+        if (!acc || cur.deliveryDate > acc.deliveryDate) return cur;
+        return acc;
+      }, null);
+
+      const deliveredByNames = Array.from(
+        new Set(deliveredItems.map((i) => (i.deliveredBy || '').trim()).filter(Boolean))
+      );
+      const methods = Array.from(new Set(deliveredItems.map((i) => i.deliveryMethod)));
+
+      let overallStatus: GroupedDelivery['overallStatus'] = 'Pending';
+      if (deliveredItems.length > 0 && pendingItems.length === 0) overallStatus = 'Delivered';
+      else if (deliveredItems.length > 0 && pendingItems.length > 0) overallStatus = 'Partial';
+      else if (cancelledItems.length === sorted.length) overallStatus = 'Cancelled';
+
+      const effectiveDate = latestDelivered?.deliveryDate || entryDate;
+
+      groups.push({
+        groupKey,
+        reportId: sorted[0].reportId,
+        entryDate,
+        effectiveDate,
+        items: sorted,
+        pendingItems,
+        deliveredItems,
+        cancelledItems,
+        deliveredByNames,
+        methods,
+        latestDeliveryDate: latestDelivered?.deliveryDate || '',
+        latestDeliveryTime: latestDelivered?.deliveryTime || '',
+        overallStatus,
+        hasPendingWhatsappConfirm: deliveredItems.some(
+          (i) =>
+            i.deliveryMethod === 'WhatsApp Delivery' &&
+            i.whatsappConfirmationStatus === 'Pending External Confirmation'
+        ),
+      });
+    });
+
+    return groups.sort(
+      (a, b) =>
+        b.effectiveDate.localeCompare(a.effectiveDate) ||
+        b.reportId.localeCompare(a.reportId, undefined, { numeric: true })
+    );
+  }, [reportDeliveries, entryDateByDocKey, entryDateByReportId]);
+
+  const activeDeliverGroup = useMemo(
+    () => (activeDeliverGroupKey ? allGroups.find((g) => g.groupKey === activeDeliverGroupKey) || null : null),
+    [activeDeliverGroupKey, allGroups]
+  );
+
+  const historyGroup = useMemo(
+    () => (historyGroupKey ? allGroups.find((g) => g.groupKey === historyGroupKey) || null : null),
+    [historyGroupKey, allGroups]
+  );
+
+  const openDeliverGroupModal = useCallback(
+    (group: GroupedDelivery) => {
+      if (group.pendingItems.length === 0) {
+        onToast(
+          'error',
+          lang === 'bn'
+            ? `রিপোর্ট ${group.reportId}-এর সব আইটেম ইতোমধ্যে ডেলিভারি/বাতিল হয়েছে।`
+            : `All reports under ${group.reportId} are already delivered or cancelled.`
+        );
+        return;
+      }
+      setHistoryGroupKey(null);
+      setEditingDelivery(null);
+      setActiveDeliverGroupKey(group.groupKey);
+      // Pre-select ALL pending reports under this Report ID for one-click bulk delivery!
+      setSelectedDocKeys(group.pendingItems.map((i) => getReportDocKey(i)));
+      const knownMobile = group.items.find((i) => i.patientMobile)?.patientMobile || '';
+      setDeliverForm({
+        deliveryDate: getDhakaDateString(),
+        deliveryTime: getDhakaDisplayTime(),
+        deliveredBy: userAccount?.fullName || '',
+        deliveryMethod: 'Direct Counter Delivery',
+        whatsappRecipient: knownMobile,
+        whatsappConfirmationStatus: 'Not Applicable',
+        notes: '',
+      });
+    },
+    [lang, onToast, userAccount?.fullName]
+  );
+
+  // Consume handoff from ReportEntryPage or DashboardPage
+  useEffect(() => {
+    if (!preselectedReportId) return;
+    const key = preselectedReportId.trim().toLowerCase();
+    const foundGroup = allGroups.find((g) => g.groupKey === key);
+    setSearchTerm(preselectedReportId);
+    setPeriodMode('all');
+    if (foundGroup) {
+      if (foundGroup.pendingItems.length > 0) {
+        setStatusTab('Pending');
+        openDeliverGroupModal(foundGroup);
+      } else {
+        setStatusTab('Delivered');
+      }
+    } else {
+      setStatusTab('ALL');
+    }
+    setPreselectedReportId(null);
+  }, [preselectedReportId, allGroups, setPreselectedReportId, openDeliverGroupModal]);
+
+  const deliveryPersons = useMemo(() => {
+    const names = new Set<string>();
+    reportDeliveries.forEach((d) => {
+      if (d.deliveredBy) names.add(d.deliveredBy);
+    });
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [reportDeliveries]);
+
+  const periodGroups = useMemo(() => {
+    return allGroups.filter((g) => {
+      if (periodMode === 'all') return true;
+      const eff = g.effectiveDate || g.entryDate;
+      if (periodMode === 'daily' && dateFilter) return eff === dateFilter || g.entryDate === dateFilter;
+      if (periodMode === 'monthly' && monthFilter)
+        return eff.startsWith(monthFilter) || g.entryDate.startsWith(monthFilter);
+      return true;
+    });
+  }, [allGroups, periodMode, dateFilter, monthFilter]);
+
+  const exactReportGroupMatch = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q || q.length < 2) return null;
+    return allGroups.find((g) => g.groupKey === q) || null;
+  }, [searchTerm, allGroups]);
+
+  const filteredGroups = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return periodGroups.filter((g) => {
+      if (statusTab === 'Pending' && g.pendingItems.length === 0) return false;
+      if (statusTab === 'Delivered' && g.deliveredItems.length === 0) return false;
+      if (statusTab === 'Cancelled' && g.cancelledItems.length === 0) return false;
+      if (categoryFilter !== 'ALL' && !g.items.some((i) => i.reportCategory === categoryFilter)) {
+        return false;
+      }
+      if (methodFilter !== 'ALL' && !g.deliveredItems.some((i) => i.deliveryMethod === methodFilter)) {
+        return false;
+      }
+      if (
+        personFilter !== 'ALL' &&
+        !g.deliveredByNames.includes(personFilter) &&
+        !g.items.some((i) => i.receivedBy === personFilter)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        g.reportId.toLowerCase().includes(q) ||
+        g.items.some(
+          (i) =>
+            i.reportCategory.toLowerCase().includes(q) ||
+            getReportCategoryLabel(i.reportCategory, 'bn').toLowerCase().includes(q) ||
+            (i.deliveredBy || '').toLowerCase().includes(q) ||
+            (i.patientName || '').toLowerCase().includes(q) ||
+            (i.patientMobile || '').includes(q)
+        )
+      );
+    });
+  }, [periodGroups, searchTerm, statusTab, categoryFilter, methodFilter, personFilter]);
+
+  const counts = useMemo(() => {
+    const pendingGroups = periodGroups.filter((g) => g.pendingItems.length > 0).length;
+    const deliveredItems = periodGroups.flatMap((g) => g.deliveredItems);
+    const pendingItemsCount = periodGroups.reduce((s, g) => s + g.pendingItems.length, 0);
+    return {
+      pendingGroups,
+      pendingItemsCount,
+      deliveredCount: deliveredItems.length,
+      directCount: deliveredItems.filter((d) => d.deliveryMethod === 'Direct Counter Delivery').length,
+      whatsappCount: deliveredItems.filter((d) => d.deliveryMethod === 'WhatsApp Delivery').length,
+      cancelledCount: periodGroups.reduce((s, g) => s + g.cancelledItems.length, 0),
+    };
+  }, [periodGroups]);
+
+  const historyAuditTrail = useMemo(() => {
+    if (!historyGroup) return [];
+    return auditLogs.filter(
+      (l) => l.recordId.toLowerCase() === historyGroup.reportId.toLowerCase()
+    );
+  }, [historyGroup, auditLogs]);
+
+  const toggleDeliverSelection = (docKey: string) => {
+    setSelectedDocKeys((prev) =>
+      prev.includes(docKey) ? prev.filter((k) => k !== docKey) : [...prev, docKey]
+    );
+  };
+
+  const handleCopyWhatsappNotice = async (reportId: string, categories: ReportCategory[]) => {
+    const hospitalTitle =
+      lang === 'bn'
+        ? settings?.hospitalNameBn || t.hospitalName
+        : settings?.hospitalNameEn || t.hospitalName;
+    const catList = categories.map((c) => getReportCategoryLabel(c, lang)).join(', ');
+    const message =
+      lang === 'bn'
+        ? `${hospitalTitle}\nআপনার ডায়াগনস্টিক রিপোর্ট (আইডি: ${reportId} — ${catList}) প্রস্তুত/ডেলিভারি করা হয়েছে।`
+        : `${hospitalTitle}\nYour diagnostic report(s) (ID: ${reportId} — ${catList}) are ready/delivered.`;
+    try {
+      await navigator.clipboard.writeText(message);
+      onToast(
+        'success',
+        lang === 'bn'
+          ? 'হোয়াটসঅ্যাপ বার্তা ক্লিপবোর্ডে কপি হয়েছে'
+          : 'WhatsApp notice copied to clipboard'
+      );
+    } catch {
+      onToast('info', message);
+    }
+  };
+
+  const handleBulkDeliverSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeDeliverGroup) return;
+
+    const chosenItems = activeDeliverGroup.pendingItems.filter((item) =>
+      selectedDocKeys.includes(getReportDocKey(item))
+    );
+    if (chosenItems.length === 0) {
+      onToast(
+        'error',
+        lang === 'bn'
+          ? 'ডেলিভারি করার জন্য কমপক্ষে একটি রিপোর্ট সিলেক্ট করুন।'
+          : 'Please select at least one pending report to deliver.'
+      );
+      return;
+    }
+
+    if (deliverForm.deliveredBy.trim().length < 2 || deliverForm.deliveryTime.trim().length < 3) {
+      onToast(
+        'error',
+        lang === 'bn'
+          ? 'ডেলিভারিকারীর নাম (কমপক্ষে ২ অক্ষর) ও ডেলিভারির সময় আবশ্যক।'
+          : 'Delivered By name (min 2 chars) and Delivery Time are required.'
+      );
+      return;
+    }
+
+    if (
+      deliverForm.deliveryMethod === 'WhatsApp Delivery' &&
+      (!deliverForm.whatsappRecipient.trim() || !isValidBdPhone(deliverForm.whatsappRecipient))
+    ) {
+      onToast('error', t.common.invalidPhone);
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const targetDocKeySet = new Set(chosenItems.map((i) => getReportDocKey(i)));
+      if (demoMode) {
+        setDemoStore((prev) => ({
+          ...prev,
+          reportDeliveries: prev.reportDeliveries.map((d) =>
+            targetDocKeySet.has(getReportDocKey(d))
+              ? {
+                  ...d,
+                  deliveryDate: deliverForm.deliveryDate,
+                  deliveryTime: deliverForm.deliveryTime,
+                  deliveredBy: deliverForm.deliveredBy.trim(),
+                  deliveryMethod: deliverForm.deliveryMethod,
+                  whatsappRecipient: deliverForm.whatsappRecipient.trim(),
+                  whatsappConfirmationStatus:
+                    deliverForm.deliveryMethod === 'WhatsApp Delivery'
+                      ? deliverForm.whatsappConfirmationStatus
+                      : 'Not Applicable',
+                  deliveryStatus: 'Delivered',
+                  notes: deliverForm.notes.trim(),
+                }
+              : d
+          ),
+          reportEntries: prev.reportEntries.map((r) =>
+            targetDocKeySet.has(getReportDocKey(r))
+              ? {
+                  ...r,
+                  currentStatus: 'Delivered',
+                  deliveredBy: deliverForm.deliveredBy.trim(),
+                  remarks: deliverForm.notes.trim(),
+                }
+              : r
+          ),
+        }));
+      } else {
+        await completeReportDeliveriesBatchSafe(
+          { uid: userAccount!.uid, username: userAccount!.fullName },
+          {
+            reportId: activeDeliverGroup.reportId,
+            items: chosenItems.map((i) => ({
+              docId: getReportDocKey(i),
+              reportCategory: i.reportCategory,
+            })),
+            deliveryDate: deliverForm.deliveryDate,
+            deliveryTime: deliverForm.deliveryTime,
+            deliveredBy: deliverForm.deliveredBy.trim(),
+            deliveryMethod: deliverForm.deliveryMethod,
+            whatsappRecipient: deliverForm.whatsappRecipient.trim(),
+            whatsappConfirmationStatus:
+              deliverForm.deliveryMethod === 'WhatsApp Delivery'
+                ? deliverForm.whatsappConfirmationStatus
+                : 'Not Applicable',
+            notes: deliverForm.notes.trim(),
+          }
+        );
+        await refreshAll();
+      }
+      onToast(
+        'success',
+        lang === 'bn'
+          ? `আইডি ${activeDeliverGroup.reportId}-এর ${chosenItems.length}টি রিপোর্ট এক সাথে ডেলিভারি সম্পন্ন হয়েছে।`
+          : `${chosenItems.length} report(s) under ${activeDeliverGroup.reportId} delivered together.`
+      );
+      setActiveDeliverGroupKey(null);
+      setSelectedDocKeys([]);
+    } catch (err) {
+      onToast('error', (err as Error).message || t.common.errorOccurred);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleWhatsappConfirmGroup = async (group: GroupedDelivery) => {
+    const pendingWA = group.deliveredItems.filter(
+      (i) =>
+        i.deliveryMethod === 'WhatsApp Delivery' &&
+        i.whatsappConfirmationStatus === 'Pending External Confirmation'
+    );
+    if (pendingWA.length === 0) return;
+
+    try {
+      const targetKeys = new Set(pendingWA.map((i) => getReportDocKey(i)));
+      if (demoMode) {
+        setDemoStore((prev) => ({
+          ...prev,
+          reportDeliveries: prev.reportDeliveries.map((d) =>
+            targetKeys.has(getReportDocKey(d))
+              ? { ...d, whatsappConfirmationStatus: 'Confirmed by Staff' }
+              : d
+          ),
+        }));
+      } else {
+        for (const item of pendingWA) {
+          await updateWhatsappConfirmation(
+            { uid: userAccount!.uid, username: userAccount!.fullName },
+            getReportDocKey(item),
+            'Confirmed by Staff',
+            item.notes
+          );
+        }
+        await refreshAll();
+      }
+      onToast('success', t.common.updatedSuccess);
+    } catch (err) {
+      onToast('error', (err as Error).message || t.common.errorOccurred);
+    }
+  };
+
   const openEditDelivery = (item: ReportDelivery) => {
-    setActiveDeliverItem(null);
-    setHistoryItem(null);
+    setActiveDeliverGroupKey(null);
+    setHistoryGroupKey(null);
     setEditingDelivery(item);
     setEditDeliveryForm({
       patientName: item.patientName,
@@ -135,19 +559,6 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
     e.preventDefault();
     if (!editingDelivery) return;
     if (
-      editDeliveryForm.patientName.trim().length < 2 ||
-      !editDeliveryForm.patientMobile.trim() ||
-      !editDeliveryForm.reportType.trim() ||
-      !editDeliveryForm.receivedBy.trim()
-    ) {
-      onToast('error', t.common.requiredField);
-      return;
-    }
-    if (!isValidBdPhone(editDeliveryForm.patientMobile)) {
-      onToast('error', t.common.invalidPhone);
-      return;
-    }
-    if (
       editDeliveryForm.deliveryStatus === 'Delivered' &&
       (editDeliveryForm.deliveredBy.trim().length < 2 || editDeliveryForm.deliveryTime.trim().length < 3)
     ) {
@@ -162,12 +573,13 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
 
     setSaving(true);
     try {
+      const docKey = getReportDocKey(editingDelivery);
       const updates = {
-        patientName: editDeliveryForm.patientName.trim(),
+        patientName: editDeliveryForm.patientName.trim() || '-',
         patientMobile: editDeliveryForm.patientMobile.trim(),
         reportCategory: editDeliveryForm.reportCategory,
-        reportType: editDeliveryForm.reportType.trim(),
-        receivedBy: editDeliveryForm.receivedBy.trim(),
+        reportType: editDeliveryForm.reportType.trim() || getReportCategoryLabel(editDeliveryForm.reportCategory, 'bn'),
+        receivedBy: editDeliveryForm.receivedBy.trim() || userAccount?.fullName || 'Staff',
         deliveredBy: editDeliveryForm.deliveredBy.trim(),
         deliveryDate: editDeliveryForm.deliveryDate,
         deliveryTime: editDeliveryForm.deliveryTime.trim(),
@@ -182,10 +594,10 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
         setDemoStore((prev) => ({
           ...prev,
           reportDeliveries: prev.reportDeliveries.map((d) =>
-            d.reportId === editingDelivery.reportId ? { ...d, ...updates } : d
+            getReportDocKey(d) === docKey ? { ...d, ...updates } : d
           ),
           reportEntries: prev.reportEntries.map((r) =>
-            r.reportId === editingDelivery.reportId
+            getReportDocKey(r) === docKey
               ? {
                   ...r,
                   patientName: updates.patientName,
@@ -208,7 +620,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
       } else {
         await updateReportDeliveryAdmin(
           { uid: userAccount!.uid, username: userAccount!.fullName },
-          editingDelivery.reportId,
+          docKey,
           updates,
           editingDelivery
         );
@@ -223,306 +635,14 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
     }
   };
 
-  const entryByReportId = useMemo(() => {
-    const map = new Map<string, (typeof reportEntries)[number]>();
-    for (const e of reportEntries) {
-      map.set(e.reportId, e);
-    }
-    return map;
-  }, [reportEntries]);
-
-  const openDeliverModal = useCallback(
-    (item: ReportDelivery) => {
-      if (item.deliveryStatus === 'Delivered') {
-        onToast(
-          'error',
-          lang === 'bn'
-            ? `রিপোর্ট ${item.reportId} ইতোমধ্যে ${formatDisplayDate(item.deliveryDate)} তারিখে (${item.deliveredBy}) ডেলিভারি করা হয়েছে।`
-            : `Report ${item.reportId} was already delivered on ${formatDisplayDate(item.deliveryDate)} by ${item.deliveredBy}.`
-        );
-        return;
-      }
-      if (item.deliveryStatus === 'Cancelled') {
-        onToast(
-          'error',
-          lang === 'bn'
-            ? `রিপোর্ট ${item.reportId} বাতিলকৃত; ডেলিভারি করা যাবে না।`
-            : `Report ${item.reportId} is cancelled and cannot be delivered.`
-        );
-        return;
-      }
-      setHistoryItem(null);
-      setActiveDeliverItem(item);
-      setDeliverForm({
-        deliveryDate: getDhakaDateString(),
-        deliveryTime: getDhakaDisplayTime(),
-        deliveredBy: userAccount?.fullName || '',
-        deliveryMethod: 'Direct Counter Delivery',
-        whatsappRecipient: item.patientMobile,
-        whatsappConfirmationStatus: 'Not Applicable',
-        notes: item.notes || '',
-      });
-    },
-    [lang, onToast, userAccount?.fullName]
-  );
-
-  // Consume handoff from ReportEntryPage or DashboardPage
-  useEffect(() => {
-    if (!preselectedReportId) return;
-    const found = reportDeliveries.find(
-      (d) => d.reportId.toLowerCase() === preselectedReportId.toLowerCase()
-    );
-    setSearchTerm(preselectedReportId);
-    setPeriodMode('all');
-    if (found) {
-      setStatusTab(found.deliveryStatus);
-      if (found.deliveryStatus === 'Pending') {
-        openDeliverModal(found);
-      }
-    } else {
-      setStatusTab('ALL');
-    }
-    setPreselectedReportId(null);
-  }, [preselectedReportId, reportDeliveries, setPreselectedReportId, openDeliverModal]);
-
-  const deliveryPersons = useMemo(() => {
-    const names = new Set<string>();
-    reportDeliveries.forEach((d) => {
-      if (d.deliveredBy) names.add(d.deliveredBy);
-      if (d.receivedBy) names.add(d.receivedBy);
-    });
-    return Array.from(names).sort((a, b) => a.localeCompare(b));
-  }, [reportDeliveries]);
-
-  const getEffectiveDate = useCallback(
-    (d: ReportDelivery) => {
-      if (d.deliveryDate) return d.deliveryDate;
-      return entryByReportId.get(d.reportId)?.date || '';
-    },
-    [entryByReportId]
-  );
-
-  const periodDeliveries = useMemo(() => {
-    return reportDeliveries.filter((d) => {
-      if (periodMode === 'all') return true;
-      const effDate = getEffectiveDate(d);
-      if (periodMode === 'daily' && dateFilter) return effDate === dateFilter;
-      if (periodMode === 'monthly' && monthFilter) return effDate.startsWith(monthFilter);
-      return true;
-    });
-  }, [reportDeliveries, periodMode, dateFilter, monthFilter, getEffectiveDate]);
-
-  // Exact Report ID counter duplicate/status guard when typing in search box
-  const exactReportMatch = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
-    if (!q || q.length < 3) return null;
-    return reportDeliveries.find((d) => d.reportId.toLowerCase() === q) || null;
-  }, [searchTerm, reportDeliveries]);
-
-  const filtered = useMemo(() => {
-    const q = searchTerm.trim().toLowerCase();
-    return periodDeliveries
-      .filter((d) => {
-        if (statusTab !== 'ALL' && d.deliveryStatus !== statusTab) return false;
-        if (categoryFilter !== 'ALL' && d.reportCategory !== categoryFilter) return false;
-        if (methodFilter !== 'ALL' && d.deliveryMethod !== methodFilter) return false;
-        if (personFilter !== 'ALL' && d.deliveredBy !== personFilter && d.receivedBy !== personFilter) {
-          return false;
-        }
-        if (!q) return true;
-        return (
-          d.reportId.toLowerCase().includes(q) ||
-          d.deliveryId.toLowerCase().includes(q) ||
-          d.patientId.toLowerCase().includes(q) ||
-          d.patientName.toLowerCase().includes(q) ||
-          d.patientMobile.includes(q) ||
-          d.reportType.toLowerCase().includes(q) ||
-          d.receivedBy.toLowerCase().includes(q) ||
-          (d.deliveredBy || '').toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => getEffectiveDate(b).localeCompare(getEffectiveDate(a)) || b.reportId.localeCompare(a.reportId));
-  }, [
-    periodDeliveries,
-    searchTerm,
-    statusTab,
-    categoryFilter,
-    methodFilter,
-    personFilter,
-    getEffectiveDate,
-  ]);
-
-  const counts = useMemo(() => {
-    const deliveredItems = periodDeliveries.filter((d) => d.deliveryStatus === 'Delivered');
-    return {
-      pending: periodDeliveries.filter((d) => d.deliveryStatus === 'Pending').length,
-      delivered: deliveredItems.length,
-      directCount: deliveredItems.filter((d) => d.deliveryMethod === 'Direct Counter Delivery').length,
-      whatsappCount: deliveredItems.filter((d) => d.deliveryMethod === 'WhatsApp Delivery').length,
-      cancelled: periodDeliveries.filter((d) => d.deliveryStatus === 'Cancelled').length,
-    };
-  }, [periodDeliveries]);
-
-  const historyAuditTrail = useMemo(() => {
-    if (!historyItem) return [];
-    return auditLogs.filter((l) => l.recordId === historyItem.reportId);
-  }, [historyItem, auditLogs]);
-
-  const handleCopyWhatsappNotice = async (item: {
-    reportId: string;
-    patientName: string;
-    reportCategory: string;
-    reportType: string;
-  }) => {
-    const hospitalTitle =
-      lang === 'bn'
-        ? settings?.hospitalNameBn || t.hospitalName
-        : settings?.hospitalNameEn || t.hospitalName;
-    const message =
-      lang === 'bn'
-        ? `${hospitalTitle}\nপ্রিয় ${item.patientName},\nআপনার ডায়াগনস্টিক রিপোর্ট (${item.reportId} - ${item.reportCategory}: ${item.reportType}) প্রস্তুত রয়েছে।`
-        : `${hospitalTitle}\nDear ${item.patientName},\nYour diagnostic report (${item.reportId} - ${item.reportCategory}: ${item.reportType}) is ready.`;
-    try {
-      await navigator.clipboard.writeText(message);
-      onToast(
-        'success',
-        lang === 'bn'
-          ? 'হোয়াটসঅ্যাপ বার্তা ক্লিপবোর্ডে কপি হয়েছে'
-          : 'WhatsApp notice copied to clipboard'
-      );
-    } catch {
-      onToast('info', message);
-    }
-  };
-
-  const handleDeliverSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!activeDeliverItem) return;
-
-    if (activeDeliverItem.deliveryStatus === 'Delivered') {
-      onToast(
-        'error',
-        lang === 'bn'
-          ? `রিপোর্ট ${activeDeliverItem.reportId} ইতোমধ্যে ডেলিভারি করা হয়েছে।`
-          : `Report ${activeDeliverItem.reportId} is already delivered.`
-      );
-      return;
-    }
-
-    if (deliverForm.deliveredBy.trim().length < 2 || deliverForm.deliveryTime.trim().length < 3) {
-      onToast(
-        'error',
-        lang === 'bn'
-          ? 'অনুমোদিত ডেলিভারি কর্মীর নাম (কমপক্ষে ২ অক্ষর) ও ডেলিভারির সময় অবশ্যই উল্লেখ করতে হবে।'
-          : 'Authorized delivery person name (min 2 chars) and delivery time are strictly required.'
-      );
-      return;
-    }
-
-    if (deliverForm.deliveryMethod === 'WhatsApp Delivery' && !isValidBdPhone(deliverForm.whatsappRecipient)) {
-      onToast('error', t.common.invalidPhone);
-      return;
-    }
-
-    setSaving(true);
-    try {
-      if (demoMode) {
-        const currentItem = reportDeliveries.find((d) => d.reportId === activeDeliverItem.reportId);
-        if (currentItem?.deliveryStatus === 'Delivered') {
-          throw new Error(`DUPLICATE_DELIVERY: Report ${activeDeliverItem.reportId} was already delivered.`);
-        }
-        setDemoStore((prev) => ({
-          ...prev,
-          reportDeliveries: prev.reportDeliveries.map((d) =>
-            d.reportId === activeDeliverItem.reportId
-              ? {
-                  ...d,
-                  deliveryDate: deliverForm.deliveryDate,
-                  deliveryTime: deliverForm.deliveryTime,
-                  deliveredBy: deliverForm.deliveredBy.trim(),
-                  deliveryMethod: deliverForm.deliveryMethod,
-                  whatsappRecipient: deliverForm.whatsappRecipient.trim(),
-                  whatsappConfirmationStatus:
-                    deliverForm.deliveryMethod === 'WhatsApp Delivery'
-                      ? deliverForm.whatsappConfirmationStatus
-                      : 'Not Applicable',
-                  deliveryStatus: 'Delivered',
-                  notes: deliverForm.notes.trim(),
-                }
-              : d
-          ),
-          reportEntries: prev.reportEntries.map((r) =>
-            r.reportId === activeDeliverItem.reportId
-              ? {
-                  ...r,
-                  currentStatus: 'Delivered',
-                  deliveredBy: deliverForm.deliveredBy.trim(),
-                  remarks: deliverForm.notes.trim(),
-                }
-              : r
-          ),
-        }));
-      } else {
-        await completeReportDeliverySafe(
-          { uid: userAccount!.uid, username: userAccount!.fullName },
-          {
-            reportId: activeDeliverItem.reportId,
-            deliveryDate: deliverForm.deliveryDate,
-            deliveryTime: deliverForm.deliveryTime,
-            deliveredBy: deliverForm.deliveredBy.trim(),
-            deliveryMethod: deliverForm.deliveryMethod,
-            whatsappRecipient: deliverForm.whatsappRecipient.trim(),
-            whatsappConfirmationStatus:
-              deliverForm.deliveryMethod === 'WhatsApp Delivery'
-                ? deliverForm.whatsappConfirmationStatus
-                : 'Not Applicable',
-            notes: deliverForm.notes.trim(),
-          }
-        );
-        await refreshAll();
-      }
-      onToast('success', lang === 'bn' ? 'রিপোর্ট ডেলিভারি সম্পন্ন হয়েছে' : 'Report marked as delivered');
-      setActiveDeliverItem(null);
-    } catch (err) {
-      onToast('error', (err as Error).message || t.common.errorOccurred);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleWhatsappConfirm = async (item: ReportDelivery) => {
-    try {
-      if (demoMode) {
-        setDemoStore((prev) => ({
-          ...prev,
-          reportDeliveries: prev.reportDeliveries.map((d) =>
-            d.reportId === item.reportId
-              ? { ...d, whatsappConfirmationStatus: 'Confirmed by Staff' }
-              : d
-          ),
-        }));
-      } else {
-        await updateWhatsappConfirmation(
-          { uid: userAccount!.uid, username: userAccount!.fullName },
-          item.reportId,
-          'Confirmed by Staff',
-          item.notes
-        );
-        await refreshAll();
-      }
-      onToast('success', t.common.updatedSuccess);
-    } catch (err) {
-      onToast('error', (err as Error).message || t.common.errorOccurred);
-    }
-  };
-
   const handleArchive = async (item: ReportDelivery) => {
+    const docKey = getReportDocKey(item);
     try {
       if (demoMode) {
         setDemoStore((prev) => ({
           ...prev,
-          reportDeliveries: prev.reportDeliveries.filter((d) => d.reportId !== item.reportId),
-          reportEntries: prev.reportEntries.filter((e) => e.reportId !== item.reportId),
+          reportDeliveries: prev.reportDeliveries.filter((d) => getReportDocKey(d) !== docKey),
+          reportEntries: prev.reportEntries.filter((e) => getReportDocKey(e) !== docKey),
         }));
       } else {
         await softArchiveReportPair(
@@ -534,8 +654,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
         );
         await refreshAll();
       }
-      if (historyItem?.reportId === item.reportId) setHistoryItem(null);
-      setConfirmArchiveId(null);
+      setConfirmArchiveKey(null);
       onToast('success', t.common.archivedSuccess);
     } catch (err) {
       onToast('error', (err as Error).message || t.common.errorOccurred);
@@ -548,24 +667,34 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
     exportToExcel(
       `report-deliveries-${periodLabel}`,
       'Report Deliveries',
-      filtered,
+      filteredGroups,
       [
-        { header: 'Delivery ID', value: (r) => r.deliveryId },
-        { header: 'Report ID', value: (r) => r.reportId },
-        { header: 'Entry Date', value: (r) => (entryByReportId.get(r.reportId)?.date ? formatDisplayDate(entryByReportId.get(r.reportId)?.date) : '') },
-        { header: 'Patient ID', value: (r) => r.patientId },
-        { header: 'Patient Name', value: (r) => r.patientName },
-        { header: 'Mobile', value: (r) => r.patientMobile },
-        { header: 'Category', value: (r) => r.reportCategory },
-        { header: 'Report Type', value: (r) => r.reportType },
-        { header: 'Received By', value: (r) => r.receivedBy },
-        { header: 'Delivered By', value: (r) => r.deliveredBy || '-' },
-        { header: 'Delivery Date', value: (r) => (r.deliveryDate ? formatDisplayDate(r.deliveryDate) : '-') },
-        { header: 'Delivery Time', value: (r) => (r.deliveryTime ? formatDisplayTime12h(r.deliveryTime) : '-') },
-        { header: 'Method', value: (r) => r.deliveryMethod },
-        { header: 'WhatsApp Recipient', value: (r) => r.whatsappRecipient || '-' },
-        { header: 'WhatsApp Status', value: (r) => r.whatsappConfirmationStatus },
-        { header: 'Status', value: (r) => r.deliveryStatus },
+        { header: 'Report ID', value: (g) => g.reportId },
+        { header: 'Entry Date', value: (g) => (g.entryDate ? formatDisplayDate(g.entryDate) : '-') },
+        {
+          header: 'Reports Received',
+          value: (g) => g.items.map((i) => getReportCategoryLabel(i.reportCategory, lang)).join(', '),
+        },
+        {
+          header: 'Reports Delivered',
+          value: (g) =>
+            g.deliveredItems.map((i) => getReportCategoryLabel(i.reportCategory, lang)).join(', ') || '-',
+        },
+        {
+          header: 'Reports Pending',
+          value: (g) =>
+            g.pendingItems.map((i) => getReportCategoryLabel(i.reportCategory, lang)).join(', ') || '-',
+        },
+        { header: 'Delivery Method', value: (g) => g.methods.join(', ') || '-' },
+        { header: 'Delivered By', value: (g) => g.deliveredByNames.join(', ') || '-' },
+        {
+          header: 'Delivery Date/Time',
+          value: (g) =>
+            g.latestDeliveryDate
+              ? formatDisplayDateTime(g.latestDeliveryDate, g.latestDeliveryTime, ' ')
+              : '-',
+        },
+        { header: 'Status', value: (g) => g.overallStatus },
       ]
     );
   };
@@ -584,12 +713,17 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
       {/* Counter Summary Strip */}
       <div className="no-print grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs text-slate-500">{t.dashboard.pendingDeliveries}</p>
-          <p className="text-2xl font-bold tabular-nums text-amber-700 mt-1">{counts.pending}</p>
+          <p className="text-xs text-slate-500">{lang === 'bn' ? 'অপেক্ষমাণ আইডি' : 'Pending IDs'}</p>
+          <p className="text-2xl font-bold tabular-nums text-amber-700 mt-1">
+            {counts.pendingGroups}
+            <span className="text-xs font-normal text-slate-500 ml-1.5">
+              ({counts.pendingItemsCount})
+            </span>
+          </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs text-slate-500">{t.dashboard.completedDeliveries}</p>
-          <p className="text-2xl font-bold tabular-nums text-[#047857] mt-1">{counts.delivered}</p>
+          <p className="text-xs text-slate-500">{lang === 'bn' ? 'ডেলিভারি সম্পন্ন রিপোর্ট' : 'Delivered Reports'}</p>
+          <p className="text-2xl font-bold tabular-nums text-[#047857] mt-1">{counts.deliveredCount}</p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <p className="text-xs text-slate-500">{lang === 'bn' ? 'কাউন্টার ডেলিভারি' : 'Direct Counter'}</p>
@@ -601,7 +735,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4 col-span-2 lg:col-span-1">
           <p className="text-xs text-slate-500">{lang === 'bn' ? 'বাতিলকৃত রিপোর্ট' : 'Cancelled'}</p>
-          <p className="text-2xl font-bold tabular-nums text-slate-700 mt-1">{counts.cancelled}</p>
+          <p className="text-2xl font-bold tabular-nums text-slate-700 mt-1">{counts.cancelledCount}</p>
         </div>
       </div>
 
@@ -696,8 +830,8 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder={
                 lang === 'bn'
-                  ? 'রিপোর্ট আইডি, রোগী, মোবাইল বা কর্মী খুঁজুন...'
-                  : 'Search Report ID, patient, mobile, or staff...'
+                  ? 'রিপোর্ট আইডি, ক্যাটাগরি বা ডেলিভারিকারী খুঁজুন...'
+                  : 'Search Report ID, category, or delivered by...'
               }
               className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
@@ -710,7 +844,9 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
           >
             <option value="ALL">{lang === 'bn' ? 'সকল ক্যাটাগরি' : 'All Categories'}</option>
             {CATEGORIES.map((c) => (
-              <option key={c} value={c}>{getReportCategoryLabel(c, lang)}</option>
+              <option key={c} value={c}>
+                {getReportCategoryLabel(c, lang)}
+              </option>
             ))}
           </select>
 
@@ -729,89 +865,179 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
             onChange={(e) => setPersonFilter(e.target.value)}
             className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
           >
-            <option value="ALL">{lang === 'bn' ? 'গ্রহণ / ডেলিভারি কর্মী' : 'Received / Delivered By'}</option>
+            <option value="ALL">{lang === 'bn' ? 'ডেলিভারিকারী' : 'Delivered By'}</option>
             {deliveryPersons.map((p) => (
-              <option key={p} value={p}>{p}</option>
+              <option key={p} value={p}>
+                {p}
+              </option>
             ))}
           </select>
         </div>
       </div>
 
-      {/* Exact Report ID Duplicate Prevention / Instant Counter Guard Banner */}
-      {exactReportMatch && exactReportMatch.deliveryStatus === 'Delivered' && statusTab !== 'Delivered' && (
+      {/* Exact Report ID Guard Banner */}
+      {exactReportGroupMatch && exactReportGroupMatch.pendingItems.length === 0 && exactReportGroupMatch.deliveredItems.length > 0 && statusTab !== 'Delivered' && (
         <div className="no-print bg-[#FFF0E6] border border-[#9A3406]/35 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-start gap-2.5 text-xs text-[#5C1F05]">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#F26722]" />
             <div>
               <p className="font-bold">
                 {lang === 'bn'
-                  ? `ডুপ্লিকেট ডেলিভারি সতর্কতা: রিপোর্ট ${exactReportMatch.reportId} ইতোমধ্যে ডেলিভারি করা হয়েছে`
-                  : `Duplicate Delivery Guard: Report ${exactReportMatch.reportId} was already delivered`}
+                  ? `ডুপ্লিকেট সতর্কতা: আইডি ${exactReportGroupMatch.reportId}-এর সব রিপোর্ট ইতোমধ্যে ডেলিভারি হয়েছে`
+                  : `All reports under ID ${exactReportGroupMatch.reportId} are already delivered`}
               </p>
               <p className="mt-0.5 text-[#7A2B06]">
-                {exactReportMatch.patientName} · {formatDisplayDateTime(exactReportMatch.deliveryDate, exactReportMatch.deliveryTime, ' ')} ·{' '}
-                {exactReportMatch.deliveredBy} ({exactReportMatch.deliveryMethod})
+                {exactReportGroupMatch.deliveredItems
+                  .map((i) => getReportCategoryLabel(i.reportCategory, lang))
+                  .join(', ')}
+                {' · '}
+                {exactReportGroupMatch.deliveredByNames.join(', ')}
+                {exactReportGroupMatch.latestDeliveryDate
+                  ? ` (${formatDisplayDateTime(
+                      exactReportGroupMatch.latestDeliveryDate,
+                      exactReportGroupMatch.latestDeliveryTime,
+                      ' '
+                    )})`
+                  : ''}
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setHistoryItem(exactReportMatch)}
-              className="px-3 py-1.5 text-xs font-medium bg-white border border-[#9A3406]/55 text-[#5C1F05] rounded-lg hover:bg-[#FFE0CC]"
-            >
-              {lang === 'bn' ? 'ইতিহাস দেখুন' : 'View History'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setStatusTab('Delivered')}
-              className="px-3 py-1.5 text-xs font-medium bg-[#5A1803] text-white rounded-lg hover:bg-[#5C1C02]"
-            >
-              {lang === 'bn' ? 'ডেলিভারি তালিকায় যান' : 'Show Delivered'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {exactReportMatch && exactReportMatch.deliveryStatus === 'Pending' && statusTab !== 'Pending' && (
-        <div className="no-print bg-[#FFF0E6] border border-[#F26722]/30 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="text-xs text-[#5C1F05]">
-            <p className="font-bold">
-              {exactReportMatch.reportId} · {exactReportMatch.patientName} ({exactReportMatch.reportCategory}:{' '}
-              {exactReportMatch.reportType})
-            </p>
-            <p className="text-[#F26722] mt-0.5">
-              {lang === 'bn' ? 'এই রিপোর্টটি এখনো ডেলিভারির জন্য অপেক্ষমাণ রয়েছে।' : 'This report is pending delivery.'}
-            </p>
-          </div>
           <button
             type="button"
-            onClick={() => openDeliverModal(exactReportMatch)}
-            className="px-3 py-1.5 text-xs font-medium bg-[#F26722] text-white rounded-lg hover:bg-[#F26722] shrink-0"
+            onClick={() => setHistoryGroupKey(exactReportGroupMatch.groupKey)}
+            className="px-3 py-1.5 text-xs font-medium bg-white border border-[#9A3406]/55 text-[#5C1F05] rounded-lg hover:bg-[#FFE0CC] shrink-0"
           >
-            {lang === 'bn' ? 'এখনই ডেলিভারি করুন' : 'Deliver Now'}
+            {lang === 'bn' ? 'বিস্তারিত দেখুন' : 'View Details'}
           </button>
         </div>
       )}
 
-      {/* Counter Delivery Action Form */}
-      {activeDeliverItem && (
-        <form onSubmit={handleDeliverSubmit} className="no-print bg-white border border-[#F26722]/50 rounded-xl p-5 space-y-4">
+      {exactReportGroupMatch && exactReportGroupMatch.pendingItems.length > 0 && statusTab !== 'Pending' && (
+        <div className="no-print bg-[#FFF0E6] border border-[#F26722]/30 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs text-[#5C1F05]">
+            <p className="font-bold">
+              {exactReportGroupMatch.reportId} —{' '}
+              {exactReportGroupMatch.pendingItems
+                .map((i) => getReportCategoryLabel(i.reportCategory, lang))
+                .join(', ')}
+            </p>
+            <p className="text-[#F26722] mt-0.5">
+              {lang === 'bn'
+                ? `${exactReportGroupMatch.pendingItems.length}টি রিপোর্ট ডেলিভারির জন্য অপেক্ষমাণ আছে।`
+                : `${exactReportGroupMatch.pendingItems.length} report(s) pending delivery.`}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => openDeliverGroupModal(exactReportGroupMatch)}
+            className="px-3 py-1.5 text-xs font-semibold bg-[#F26722] text-white rounded-lg hover:bg-[#D95616] shrink-0"
+          >
+            {lang === 'bn' ? 'সব এক সাথে ডেলিভারি দিন' : 'Deliver All Together'}
+          </button>
+        </div>
+      )}
+
+      {/* Bulk / Single Delivery Action Form */}
+      {activeDeliverGroup && (
+        <form
+          onSubmit={handleBulkDeliverSubmit}
+          className="no-print bg-white border-2 border-[#F26722]/60 rounded-xl p-5 space-y-4 shadow-sm"
+        >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                {lang === 'bn' ? 'রিপোর্ট ডেলিভারি নিশ্চিত করুন' : 'Complete Counter Report Delivery'}
+                {lang === 'bn'
+                  ? `রিপোর্ট ডেলিভারি — আইডি: ${activeDeliverGroup.reportId}`
+                  : `Complete Delivery — ID: ${activeDeliverGroup.reportId}`}
               </h3>
-              <p className="text-xs text-slate-600">
-                {activeDeliverItem.reportId} · {activeDeliverItem.patientName} ({activeDeliverItem.reportCategory}:{' '}
-                {activeDeliverItem.reportType}) · {lang === 'bn' ? 'গ্রহণকারী' : 'Received By'}:{' '}
-                {activeDeliverItem.receivedBy}
+              <p className="text-xs text-slate-500 mt-0.5">
+                {lang === 'bn'
+                  ? `এন্ট্রি তারিখ: ${formatDisplayDate(activeDeliverGroup.entryDate)} · মোট রিপোর্ট: ${activeDeliverGroup.items.length}টি (ডেলিভারি হয়েছে: ${activeDeliverGroup.deliveredItems.length}টি, বাকি: ${activeDeliverGroup.pendingItems.length}টি)`
+                  : `Entry Date: ${formatDisplayDate(activeDeliverGroup.entryDate)} · Total: ${activeDeliverGroup.items.length} (Delivered: ${activeDeliverGroup.deliveredItems.length}, Pending: ${activeDeliverGroup.pendingItems.length})`}
               </p>
             </div>
-            <span className="text-xs font-mono text-slate-500">{activeDeliverItem.deliveryId}</span>
+            <button
+              type="button"
+              onClick={() => setActiveDeliverGroupKey(null)}
+              className="text-xs text-slate-500 hover:text-slate-800"
+            >
+              {t.common.cancel}
+            </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {/* Pending Checkboxes — all checked by default for 1-click bulk delivery */}
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold text-slate-800">
+                {lang === 'bn'
+                  ? 'যে রিপোর্টগুলো ডেলিভারি দেবেন সিলেক্ট করুন (সব এক সাথে সিলেক্ট করা আছে):'
+                  : 'Select reports to deliver together (all pending pre-selected):'}
+              </p>
+              <div className="flex items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedDocKeys(activeDeliverGroup.pendingItems.map((i) => getReportDocKey(i)))
+                  }
+                  className="text-[#F26722] font-semibold hover:underline"
+                >
+                  {lang === 'bn' ? 'সব সিলেক্ট' : 'Select All'}
+                </button>
+                <span className="text-slate-300">|</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDocKeys([])}
+                  className="text-slate-600 hover:underline"
+                >
+                  {lang === 'bn' ? 'মুছুন' : 'Clear'}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {activeDeliverGroup.pendingItems.map((item) => {
+                const key = getReportDocKey(item);
+                const checked = selectedDocKeys.includes(key);
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => toggleDeliverSelection(key)}
+                    className={`inline-flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-semibold transition-all ${
+                      checked
+                        ? 'bg-emerald-50 border-emerald-500 text-emerald-900 ring-1 ring-emerald-400/40'
+                        : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <span
+                      className={`w-4 h-4 rounded flex items-center justify-center border ${
+                        checked
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'bg-white border-slate-300'
+                      }`}
+                    >
+                      {checked && <Check className="w-3 h-3" />}
+                    </span>
+                    {getReportCategoryLabel(item.reportCategory, lang)}
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeDeliverGroup.deliveredItems.length > 0 && (
+              <p className="text-[11.5px] text-emerald-700 pt-1">
+                {lang === 'bn' ? 'আগে ডেলিভারি হয়েছে:' : 'Already delivered:'}{' '}
+                {activeDeliverGroup.deliveredItems
+                  .map(
+                    (i) =>
+                      `${getReportCategoryLabel(i.reportCategory, lang)} (${i.deliveredBy || '-'})`
+                  )
+                  .join(', ')}
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 {lang === 'bn' ? 'ডেলিভারির তারিখ *' : 'Delivery Date *'}
@@ -840,14 +1066,14 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'ডেলিভারিকারী কর্মীর নাম *' : 'Delivered By (Authorized Staff) *'}
+                {lang === 'bn' ? 'কে ডেলিভারি দিলেন (নাম) *' : 'Delivered By *'}
               </label>
               <input
                 type="text"
                 list="delivery-staff-list"
                 value={deliverForm.deliveredBy}
                 onChange={(e) => setDeliverForm({ ...deliverForm, deliveredBy: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-medium"
                 required
               />
               <datalist id="delivery-staff-list">
@@ -889,6 +1115,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
                     type="text"
                     value={deliverForm.whatsappRecipient}
                     onChange={(e) => setDeliverForm({ ...deliverForm, whatsappRecipient: e.target.value })}
+                    placeholder="01XXXXXXXXX"
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
                     required
                   />
@@ -914,12 +1141,13 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
               </>
             )}
 
-            <div className="sm:col-span-2 lg:col-span-3">
+            <div className="sm:col-span-2 lg:col-span-4">
               <label className="block text-xs font-medium text-slate-700 mb-1">{t.common.notes}</label>
               <input
                 type="text"
                 value={deliverForm.notes}
                 onChange={(e) => setDeliverForm({ ...deliverForm, notes: e.target.value })}
+                placeholder={lang === 'bn' ? 'ঐচ্ছিক মন্তব্য...' : 'Optional remarks...'}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
               />
             </div>
@@ -930,11 +1158,18 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
               <p>
                 {lang === 'bn'
                   ? 'হোয়াটসঅ্যাপে রিপোর্ট পাঠানোর পর ম্যানুয়াল নিশ্চিতকরণ নির্বাচন করুন। নিচের বাটন থেকে বার্তা কপি করতে পারেন।'
-                  : 'Copy the patient notice below to share externally on WhatsApp, then record confirmation status.'}
+                  : 'Copy the notice below to share on WhatsApp, then record confirmation status.'}
               </p>
               <button
                 type="button"
-                onClick={() => handleCopyWhatsappNotice(activeDeliverItem)}
+                onClick={() =>
+                  handleCopyWhatsappNotice(
+                    activeDeliverGroup.reportId,
+                    activeDeliverGroup.pendingItems
+                      .filter((i) => selectedDocKeys.includes(getReportDocKey(i)))
+                      .map((i) => i.reportCategory)
+                  )
+                }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-amber-300 text-amber-900 rounded-lg font-medium shrink-0 hover:bg-amber-100"
               >
                 <Copy className="w-3.5 h-3.5" />
@@ -943,109 +1178,76 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
             <button
               type="button"
-              onClick={() => setActiveDeliverItem(null)}
+              onClick={() => setActiveDeliverGroupKey(null)}
               className="px-4 py-2 text-xs font-medium border border-slate-300 rounded-lg text-slate-700"
             >
               {t.common.cancel}
             </button>
             <button
               type="submit"
-              disabled={saving}
-              className="px-4 py-2 text-xs font-medium bg-[#047857] hover:bg-[#047857] text-white rounded-lg"
+              disabled={saving || selectedDocKeys.length === 0}
+              className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-bold bg-[#047857] hover:bg-[#065f46] disabled:bg-slate-400 text-white rounded-lg"
             >
-              {saving ? t.common.loading : lang === 'bn' ? 'ডেলিভারি সম্পন্ন করুন' : 'Confirm Delivery'}
+              <CheckCircle2 className="w-4 h-4" />
+              {saving
+                ? t.common.loading
+                : selectedDocKeys.length > 1
+                ? lang === 'bn'
+                  ? `সব এক সাথে ডেলিভারি দিন (${selectedDocKeys.length}টি)`
+                  : `Deliver All Together (${selectedDocKeys.length})`
+                : lang === 'bn'
+                ? 'ডেলিভারি সম্পন্ন করুন'
+                : 'Confirm Delivery'}
             </button>
           </div>
         </form>
       )}
 
-      {/* Super Admin Full Edit Delivery Form */}
+      {/* Super Admin Edit Individual Report Delivery */}
       {isSuperAdmin && editingDelivery && (
-        <form onSubmit={handleEditDeliverySubmit} className="no-print bg-white border border-[#F26722]/35 rounded-xl p-5 space-y-4">
+        <form
+          onSubmit={handleEditDeliverySubmit}
+          className="no-print bg-white border border-[#F26722]/35 rounded-xl p-5 space-y-4"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <div>
               <h3 className="text-sm font-bold text-[#5C1F05]">
                 {lang === 'bn' ? 'রিপোর্ট ডেলিভারি সম্পাদনা (সুপার অ্যাডমিন)' : 'Edit Report Delivery (Super Admin)'}
               </h3>
               <p className="text-xs text-slate-500 font-mono">
-                {editingDelivery.reportId} · {editingDelivery.deliveryId}
+                {editingDelivery.reportId} · {getReportCategoryLabel(editingDelivery.reportCategory, lang)}
               </p>
             </div>
-            <span className="text-xs text-[#F26722] font-medium">
-              {lang === 'bn' ? 'রিপোর্ট এন্ট্রি রেজিস্টারেও সিঙ্ক হবে' : 'Syncs with Report Entry register'}
-            </span>
+            <button
+              type="button"
+              onClick={() => setEditingDelivery(null)}
+              className="text-xs text-slate-500 hover:text-slate-800"
+            >
+              {t.common.cancel}
+            </button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'রোগীর নাম *' : 'Patient Name *'}
-              </label>
-              <input
-                type="text"
-                value={editDeliveryForm.patientName}
-                onChange={(e) => setEditDeliveryForm({ ...editDeliveryForm, patientName: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'রোগীর মোবাইল *' : 'Patient Mobile *'}
-              </label>
-              <input
-                type="text"
-                value={editDeliveryForm.patientMobile}
-                onChange={(e) => setEditDeliveryForm({ ...editDeliveryForm, patientMobile: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
-                required
-              />
-            </div>
-
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 {lang === 'bn' ? 'ক্যাটাগরি' : 'Category'}
               </label>
               <select
                 value={editDeliveryForm.reportCategory}
-                onChange={(e) => setEditDeliveryForm({ ...editDeliveryForm, reportCategory: e.target.value as ReportCategory })}
+                onChange={(e) =>
+                  setEditDeliveryForm({ ...editDeliveryForm, reportCategory: e.target.value as ReportCategory })
+                }
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
                 {CATEGORIES.map((c) => (
-                  <option key={c} value={c}>{getReportCategoryLabel(c, lang)}</option>
+                  <option key={c} value={c}>
+                    {getReportCategoryLabel(c, lang)}
+                  </option>
                 ))}
               </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'রিপোর্টের ধরন / টেস্ট *' : 'Report Type *'}
-              </label>
-              <input
-                type="text"
-                value={editDeliveryForm.reportType}
-                onChange={(e) => setEditDeliveryForm({ ...editDeliveryForm, reportType: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'গ্রহণকারী *' : 'Received By *'}
-              </label>
-              <input
-                type="text"
-                list="staff-delivery-edit-list"
-                value={editDeliveryForm.receivedBy}
-                onChange={(e) => setEditDeliveryForm({ ...editDeliveryForm, receivedBy: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                required
-              />
             </div>
 
             <div>
@@ -1086,18 +1288,19 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
                 type="text"
                 value={editDeliveryForm.deliveryTime}
                 onChange={(e) => setEditDeliveryForm({ ...editDeliveryForm, deliveryTime: e.target.value })}
-                placeholder="e.g. 04:30 PM"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
               />
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'ডেলিভারির মাধ্যম' : 'Delivery Method'}
+                {lang === 'bn' ? 'ডেলিভারি মাধ্যম' : 'Delivery Method'}
               </label>
               <select
                 value={editDeliveryForm.deliveryMethod}
-                onChange={(e) => setEditDeliveryForm({ ...editDeliveryForm, deliveryMethod: e.target.value as DeliveryMethod })}
+                onChange={(e) =>
+                  setEditDeliveryForm({ ...editDeliveryForm, deliveryMethod: e.target.value as DeliveryMethod })
+                }
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
                 <option value="Direct Counter Delivery">Direct Counter Delivery</option>
@@ -1112,36 +1315,20 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
               <input
                 type="text"
                 value={editDeliveryForm.whatsappRecipient}
-                onChange={(e) => setEditDeliveryForm({ ...editDeliveryForm, whatsappRecipient: e.target.value })}
+                onChange={(e) =>
+                  setEditDeliveryForm({ ...editDeliveryForm, whatsappRecipient: e.target.value })
+                }
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
               />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'WhatsApp নিশ্চিতকরণ' : 'WhatsApp Confirmation'}
-              </label>
-              <select
-                value={editDeliveryForm.whatsappConfirmationStatus}
-                onChange={(e) =>
-                  setEditDeliveryForm({
-                    ...editDeliveryForm,
-                    whatsappConfirmationStatus: e.target.value as WhatsappConfirmStatus,
-                  })
-                }
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-              >
-                <option value="Not Applicable">Not Applicable</option>
-                <option value="Pending External Confirmation">Pending External Confirmation</option>
-                <option value="Confirmed by Staff">Confirmed by Staff</option>
-              </select>
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">{t.common.status}</label>
               <select
                 value={editDeliveryForm.deliveryStatus}
-                onChange={(e) => setEditDeliveryForm({ ...editDeliveryForm, deliveryStatus: e.target.value as DeliveryStatus })}
+                onChange={(e) =>
+                  setEditDeliveryForm({ ...editDeliveryForm, deliveryStatus: e.target.value as DeliveryStatus })
+                }
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
                 <option value="Pending">{t.statuses.Pending}</option>
@@ -1150,7 +1337,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
               </select>
             </div>
 
-            <div className="sm:col-span-2 lg:col-span-4">
+            <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">{t.common.notes}</label>
               <input
                 type="text"
@@ -1172,7 +1359,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
             <button
               type="submit"
               disabled={saving}
-              className="px-4 py-2 text-xs font-semibold bg-[#F26722] hover:bg-[#F26722] text-white rounded-lg"
+              className="px-4 py-2 text-xs font-semibold bg-[#F26722] text-white rounded-lg"
             >
               {saving ? t.common.loading : t.common.update}
             </button>
@@ -1180,33 +1367,34 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
         </form>
       )}
 
-      {/* Delivery History & Traceability Drawer */}
-      {historyItem && (
-        <div className="no-print bg-white border border-[#F26722]/30 rounded-xl p-5 space-y-4">
+      {/* Full Group Details & History Drawer */}
+      {historyGroup && (
+        <div className="no-print bg-white border border-[#F26722]/35 rounded-xl p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
             <div>
-              <p className="text-xs font-mono text-slate-500">
-                {historyItem.reportId} · {historyItem.deliveryId}
+              <p className="text-xs font-mono text-[#F26722] font-semibold">
+                {lang === 'bn' ? 'রিপোর্ট আইডি' : 'Report ID'}: {historyGroup.reportId}
               </p>
               <h3 className="text-base font-bold text-slate-900">
-                {historyItem.patientName} ({historyItem.patientMobile}) · {historyItem.reportCategory} —{' '}
-                {historyItem.reportType}
+                {lang === 'bn'
+                  ? 'কী কী রিপোর্ট এসেছে ও কে ডেলিভারি দিল — পূর্ণ বিবরণ'
+                  : 'Complete Arrival & Delivery Breakdown'}
               </h3>
             </div>
             <div className="flex items-center gap-2">
-              {historyItem.deliveryMethod === 'WhatsApp Delivery' && (
+              {historyGroup.pendingItems.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => handleCopyWhatsappNotice(historyItem)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50"
+                  onClick={() => openDeliverGroupModal(historyGroup)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#F26722] text-white rounded-lg hover:bg-[#D95616]"
                 >
-                  <Copy className="w-3.5 h-3.5" />
-                  {lang === 'bn' ? 'বার্তা কপি' : 'Copy Notice'}
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  {lang === 'bn' ? 'বাকি সব ডেলিভারি দিন' : 'Deliver Remaining'}
                 </button>
               )}
               <button
                 type="button"
-                onClick={() => setHistoryItem(null)}
+                onClick={() => setHistoryGroupKey(null)}
                 className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg text-slate-700"
               >
                 {t.common.cancel}
@@ -1214,89 +1402,129 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-            <div className="border border-slate-200 rounded-lg p-3 space-y-1">
-              <p className="font-semibold text-slate-900 mb-1.5">
-                {lang === 'bn' ? 'রিপোর্ট গ্রহণ তথ্য' : 'Entry & Receipt'}
-              </p>
-              <p className="text-slate-600">
-                {lang === 'bn' ? 'এন্ট্রি আইডি' : 'Entry ID'}:{' '}
-                <span className="font-mono text-slate-900">{entryByReportId.get(historyItem.reportId)?.entryId || '-'}</span>
-              </p>
-              <p className="text-slate-600">
-                {lang === 'bn' ? 'এন্ট্রির তারিখ' : 'Entry Date'}:{' '}
-                <span className="tabular-nums text-slate-900">{formatDisplayDate(entryByReportId.get(historyItem.reportId)?.date)}</span>
-              </p>
-              <p className="text-slate-600">
-                {lang === 'bn' ? 'গ্রহণকারী' : 'Received By'}:{' '}
-                <span className="font-medium text-slate-900">{historyItem.receivedBy}</span>
-              </p>
-              <p className="text-slate-600">
-                {lang === 'bn' ? 'রোগী আইডি' : 'Patient ID'}:{' '}
-                <span className="font-mono text-slate-900">{historyItem.patientId}</span>
-              </p>
-            </div>
+          <div className="overflow-x-auto border border-slate-200 rounded-lg">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <tr>
+                  <th className="py-2 px-3 font-semibold">{lang === 'bn' ? 'ক্যাটাগরি' : 'Category'}</th>
+                  <th className="py-2 px-3 font-semibold">{t.common.status}</th>
+                  <th className="py-2 px-3 font-semibold">{lang === 'bn' ? 'মাধ্যম' : 'Method'}</th>
+                  <th className="py-2 px-3 font-semibold">{lang === 'bn' ? 'কে ডেলিভারি দিল' : 'Delivered By'}</th>
+                  <th className="py-2 px-3 font-semibold">{lang === 'bn' ? 'তারিখ ও সময়' : 'Date & Time'}</th>
+                  {isSuperAdmin && (
+                    <th className="py-2 px-3 font-semibold text-right">{t.common.actions}</th>
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {historyGroup.items.map((item) => {
+                  const docKey = getReportDocKey(item);
+                  return (
+                    <tr key={docKey}>
+                      <td className="py-2 px-3 font-semibold text-slate-900">
+                        {getReportCategoryLabel(item.reportCategory, lang)}
+                      </td>
+                      <td className="py-2 px-3">
+                        <span
+                          className={`font-semibold ${
+                            item.deliveryStatus === 'Delivered'
+                              ? 'text-[#047857]'
+                              : item.deliveryStatus === 'Cancelled'
+                              ? 'text-slate-500'
+                              : 'text-amber-700'
+                          }`}
+                        >
+                          {t.statuses[item.deliveryStatus]}
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 text-slate-700">
+                        {item.deliveryStatus === 'Delivered' ? item.deliveryMethod : '-'}
+                        {item.deliveryMethod === 'WhatsApp Delivery' && item.whatsappRecipient ? (
+                          <span className="block text-[11px] text-slate-500 tabular-nums">
+                            {item.whatsappRecipient} ({item.whatsappConfirmationStatus})
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className="py-2 px-3 font-medium text-slate-900">
+                        {item.deliveredBy || '-'}
+                      </td>
+                      <td className="py-2 px-3 tabular-nums text-slate-600">
+                        {item.deliveryDate
+                          ? formatDisplayDateTime(item.deliveryDate, item.deliveryTime, ' ')
+                          : '-'}
+                      </td>
+                      {isSuperAdmin && (
+                        <td className="py-2 px-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditDelivery(item)}
+                              className="p-1 rounded border border-slate-200 text-slate-600 hover:bg-slate-100"
+                              title={t.common.edit}
+                            >
+                              <Edit2 className="w-3 h-3" />
+                            </button>
+                            {confirmArchiveKey === docKey ? (
+                              <span className="inline-flex items-center gap-1 px-1.5 text-[11px] font-semibold">
+                                <button
+                                  type="button"
+                                  onClick={() => handleArchive(item)}
+                                  className="text-red-600 hover:underline"
+                                >
+                                  {t.common.yes}
+                                </button>
+                                /
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmArchiveKey(null)}
+                                  className="text-slate-600 hover:underline"
+                                >
+                                  {t.common.no}
+                                </button>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmArchiveKey(docKey)}
+                                className="p-1 rounded border border-slate-200 text-[#9A3406] hover:bg-[#FFF0E6]"
+                                title={t.common.archive}
+                              >
+                                <Archive className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
 
-            <div className="border border-slate-200 rounded-lg p-3 space-y-1">
-              <p className="font-semibold text-slate-900 mb-1.5">
-                {lang === 'bn' ? 'ডেলিভারি বিবরণ' : 'Delivery Record'}
-              </p>
-              <p className="text-slate-600">
-                {t.common.status}: <span className="font-semibold text-slate-900">{t.statuses[historyItem.deliveryStatus]}</span>
-              </p>
-              <p className="text-slate-600">
-                {lang === 'bn' ? 'মাধ্যম' : 'Method'}: <span className="text-slate-900">{historyItem.deliveryMethod}</span>
-              </p>
-              <p className="text-slate-600">
-                {lang === 'bn' ? 'ডেলিভারিকারী' : 'Delivered By'}:{' '}
-                <span className="font-medium text-slate-900">{historyItem.deliveredBy || '-'}</span>
-              </p>
-              <p className="text-slate-600">
-                {lang === 'bn' ? 'তারিখ ও সময়' : 'Date & Time'}:{' '}
-                <span className="tabular-nums text-slate-900">
-                  {historyItem.deliveryDate ? formatDisplayDateTime(historyItem.deliveryDate, historyItem.deliveryTime, ' ') : '-'}
-                </span>
-              </p>
-              {historyItem.deliveryMethod === 'WhatsApp Delivery' && (
-                <p className="text-slate-600">
-                  WhatsApp: <span className="tabular-nums text-slate-900">{historyItem.whatsappRecipient}</span> (
-                  {historyItem.whatsappConfirmationStatus})
-                </p>
-              )}
-              {historyItem.notes && (
-                <p className="text-slate-600 pt-1">
-                  {t.common.notes}: <span className="text-slate-800">{historyItem.notes}</span>
-                </p>
-              )}
-            </div>
-
-            <div className="border border-slate-200 rounded-lg p-3">
+          {historyAuditTrail.length > 0 && (
+            <div className="border border-slate-200 rounded-lg p-3 text-xs">
               <p className="font-semibold text-slate-900 mb-1.5">
                 {lang === 'bn' ? 'অডিট ও কার্যক্রমের ইতিহাস' : 'Activity Trail'} ({historyAuditTrail.length})
               </p>
-              <div className="space-y-1.5 max-h-36 overflow-y-auto">
+              <div className="space-y-1 max-h-36 overflow-y-auto">
                 {historyAuditTrail.map((log) => (
-                  <div key={log.logId} className="pb-1.5 border-b border-slate-100">
-                    <p className="font-medium text-slate-800">
-                      {log.actionType} · {log.username}
-                    </p>
-                    <p className="text-slate-500 tabular-nums">{formatDisplayDateTime(log.date, log.time, ' ')}</p>
+                  <div key={log.logId} className="flex items-center justify-between border-b border-slate-100 pb-1">
+                    <span className="text-slate-800">
+                      <strong>{log.actionType}</strong> · {log.username}
+                    </span>
+                    <span className="text-slate-500 tabular-nums">
+                      {formatDisplayDateTime(log.date, log.time, ' ')}
+                    </span>
                   </div>
                 ))}
-                {historyAuditTrail.length === 0 && (
-                  <p className="text-slate-500">
-                    {historyItem.deliveryStatus === 'Delivered'
-                      ? `${formatDisplayDateTime(historyItem.deliveryDate, historyItem.deliveryTime, ' ')} · ${historyItem.deliveredBy}`
-                      : t.common.noRecords}
-                  </p>
-                )}
               </div>
             </div>
-          </div>
+          )}
         </div>
       )}
 
-      {/* A4 Printable Delivery Report OR Interactive Table */}
+      {/* A4 Printable Delivery Report OR Grouped Table */}
       {printPreview ? (
         <div className="space-y-3">
           <div className="no-print flex justify-end">
@@ -1311,7 +1539,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
           </div>
           <PrintReportLayout
             title={lang === 'bn' ? 'রিপোর্ট ডেলিভারি কাউন্টার রেজিস্টার' : 'REPORT DELIVERY COUNTER REGISTER'}
-            subtitle={`${periodSubtitle} · ${lang === 'bn' ? 'মোট' : 'Total'}: ${filtered.length}`}
+            subtitle={`${periodSubtitle} · ${lang === 'bn' ? 'মোট আইডি' : 'Total IDs'}: ${filteredGroups.length}`}
             lang={lang}
             hospitalName={lang === 'bn' ? settings?.hospitalNameBn : settings?.hospitalNameEn}
             hospitalAddress={lang === 'bn' ? settings?.addressBn : settings?.addressEn}
@@ -1319,39 +1547,40 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
             preparedBy={userAccount?.fullName}
             statementDate={periodMode === 'daily' ? dateFilter : todayStr}
           >
-            <div className="grid grid-cols-5 gap-2 mb-4 text-xs border border-slate-300 rounded p-2">
-              <div>{t.statuses.Pending}: <strong>{counts.pending}</strong></div>
-              <div>{t.statuses.Delivered}: <strong>{counts.delivered}</strong></div>
-              <div>Direct: <strong>{counts.directCount}</strong></div>
-              <div>WhatsApp: <strong>{counts.whatsappCount}</strong></div>
-              <div>{t.statuses.Cancelled}: <strong>{counts.cancelled}</strong></div>
-            </div>
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b-2 border-slate-800">
-                  <th className="py-2 px-2">Report ID</th>
-                  <th className="py-2 px-2">Patient</th>
-                  <th className="py-2 px-2">Category & Test</th>
-                  <th className="py-2 px-2">Received By</th>
-                  <th className="py-2 px-2">Delivered By</th>
-                  <th className="py-2 px-2">Method</th>
-                  <th className="py-2 px-2">Delivery Date/Time</th>
-                  <th className="py-2 px-2">Status</th>
+                  <th className="py-2 px-2">{t.common.date}</th>
+                  <th className="py-2 px-2">{lang === 'bn' ? 'রিপোর্ট আইডি' : 'Report ID'}</th>
+                  <th className="py-2 px-2">{lang === 'bn' ? 'কী কী রিপোর্ট এসেছে' : 'Arrived'}</th>
+                  <th className="py-2 px-2">{lang === 'bn' ? 'কী কী ডেলিভারি হয়েছে' : 'Delivered'}</th>
+                  <th className="py-2 px-2">{lang === 'bn' ? 'মাধ্যম' : 'Method'}</th>
+                  <th className="py-2 px-2">{lang === 'bn' ? 'কে ডেলিভারি দিল' : 'Delivered By'}</th>
+                  <th className="py-2 px-2">{lang === 'bn' ? 'সময়' : 'Time'}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {filtered.map((item) => (
-                  <tr key={item.reportId}>
-                    <td className="py-1.5 px-2 font-mono font-semibold">{item.reportId}</td>
-                    <td className="py-1.5 px-2">{item.patientName} ({item.patientMobile})</td>
-                    <td className="py-1.5 px-2">{item.reportCategory} · {item.reportType}</td>
-                    <td className="py-1.5 px-2">{item.receivedBy}</td>
-                    <td className="py-1.5 px-2">{item.deliveredBy || '-'}</td>
-                    <td className="py-1.5 px-2">{item.deliveryMethod}</td>
-                    <td className="py-1.5 px-2 tabular-nums">
-                      {item.deliveryDate ? formatDisplayDateTime(item.deliveryDate, item.deliveryTime, ' ') : '-'}
+                {filteredGroups.map((g) => (
+                  <tr key={g.groupKey}>
+                    <td className="py-1.5 px-2 tabular-nums whitespace-nowrap">
+                      {g.entryDate ? formatDisplayDate(g.entryDate) : '-'}
                     </td>
-                    <td className="py-1.5 px-2">{t.statuses[item.deliveryStatus]}</td>
+                    <td className="py-1.5 px-2 font-mono font-semibold">{g.reportId}</td>
+                    <td className="py-1.5 px-2">
+                      {g.items.map((i) => getReportCategoryLabel(i.reportCategory, lang)).join(', ')}
+                    </td>
+                    <td className="py-1.5 px-2">
+                      {g.deliveredItems.length > 0
+                        ? g.deliveredItems.map((i) => getReportCategoryLabel(i.reportCategory, lang)).join(', ')
+                        : '-'}
+                    </td>
+                    <td className="py-1.5 px-2">{g.methods.join(', ') || '-'}</td>
+                    <td className="py-1.5 px-2 font-medium">{g.deliveredByNames.join(', ') || '-'}</td>
+                    <td className="py-1.5 px-2 tabular-nums">
+                      {g.latestDeliveryDate
+                        ? formatDisplayDateTime(g.latestDeliveryDate, g.latestDeliveryTime, ' ')
+                        : '-'}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -1364,137 +1593,157 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
-                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'রিপোর্ট ও ডেলিভারি আইডি' : 'Report / Delivery ID'}</th>
-                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'রোগী' : 'Patient'}</th>
-                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'রিপোর্ট বিবরণ' : 'Report Details'}</th>
-                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'মাধ্যম ও হোয়াটসঅ্যাপ' : 'Method'}</th>
-                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'কর্মী ও সময়' : 'Staff & Time'}</th>
-                  <th className="py-3 px-4 font-semibold">{t.common.status}</th>
+                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'তারিখ ও রিপোর্ট আইডি' : 'Date & Report ID'}</th>
+                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'কী কী রিপোর্ট এসেছে' : 'Arrived Reports'}</th>
+                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'ডেলিভারি হয়েছে / বাকি' : 'Delivered / Pending'}</th>
+                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'মাধ্যম' : 'Method'}</th>
+                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'কে ডেলিভারি দিল ও সময়' : 'Delivered By & Time'}</th>
                   <th className="py-3 px-4 font-semibold text-right">{t.common.actions}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filtered.map((item) => (
-                  <tr key={item.reportId} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-4 font-mono text-xs">
-                      <p className="font-semibold text-[#F26722]">{item.reportId}</p>
-                      <p className="text-slate-400">{item.deliveryId}</p>
-                    </td>
-                    <td className="py-3 px-4">
-                      <p className="font-semibold text-slate-900">{item.patientName}</p>
-                      <p className="text-xs text-slate-500 tabular-nums">{item.patientMobile}</p>
-                    </td>
-                    <td className="py-3 px-4">
-                      <p className="font-medium text-slate-800">{item.reportCategory}</p>
-                      <p className="text-xs text-slate-500">{item.reportType}</p>
-                    </td>
-                    <td className="py-3 px-4 text-xs">
-                      <p className="text-slate-800 font-medium">{item.deliveryMethod}</p>
-                      {item.deliveryMethod === 'WhatsApp Delivery' && (
-                        <p className="text-slate-500 tabular-nums">
-                          {item.whatsappRecipient} · {item.whatsappConfirmationStatus}
-                        </p>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-xs text-slate-600">
-                      <p>{lang === 'bn' ? 'গ্রহণ' : 'Recv'}: {item.receivedBy}</p>
-                      <p>
-                        {lang === 'bn' ? 'ডেলিভারি' : 'Deliv'}: {item.deliveredBy || '-'}
-                        {item.deliveryDate ? ` (${formatDisplayDateTime(item.deliveryDate, item.deliveryTime, ' ')})` : ''}
+                {filteredGroups.map((group) => (
+                  <tr key={group.groupKey} className="hover:bg-slate-50/70 align-top">
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <p className="font-mono text-sm font-bold text-[#F26722]">{group.reportId}</p>
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        {group.entryDate ? formatDisplayDate(group.entryDate) : '-'}
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        {group.items.length} {lang === 'bn' ? 'টি রিপোর্ট' : 'items'}
                       </p>
                     </td>
-                    <td className="py-3 px-4 text-xs font-semibold">
-                      <span
-                        className={
-                          item.deliveryStatus === 'Delivered'
-                            ? 'text-[#047857]'
-                            : item.deliveryStatus === 'Cancelled'
-                            ? 'text-[#F26722]'
-                            : 'text-amber-700'
-                        }
-                      >
-                        {t.statuses[item.deliveryStatus]}
-                      </span>
+
+                    <td className="py-3 px-4">
+                      <div className="flex flex-wrap gap-1.5">
+                        {group.items.map((item) => (
+                          <span
+                            key={getReportDocKey(item)}
+                            className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-xs font-medium text-slate-800"
+                          >
+                            {getReportCategoryLabel(item.reportCategory, lang)}
+                          </span>
+                        ))}
+                      </div>
                     </td>
+
+                    <td className="py-3 px-4">
+                      <div className="space-y-1.5">
+                        {group.deliveredItems.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {group.deliveredItems.map((item) => (
+                              <span
+                                key={getReportDocKey(item)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-800"
+                              >
+                                <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                                {getReportCategoryLabel(item.reportCategory, lang)}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {group.pendingItems.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {group.pendingItems.map((item) => (
+                              <span
+                                key={getReportDocKey(item)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-xs font-medium text-amber-800"
+                              >
+                                <Clock className="w-3 h-3 text-amber-600 shrink-0" />
+                                {getReportCategoryLabel(item.reportCategory, lang)}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {group.cancelledItems.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {group.cancelledItems.map((item) => (
+                              <span
+                                key={getReportDocKey(item)}
+                                className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-xs text-slate-500 line-through"
+                              >
+                                {getReportCategoryLabel(item.reportCategory, lang)}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </td>
+
+                    <td className="py-3 px-4 text-xs text-slate-700">
+                      {group.methods.length > 0 ? (
+                        <div className="space-y-0.5">
+                          {group.methods.map((m) => (
+                            <p key={m} className="font-medium text-slate-800">
+                              {m}
+                            </p>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">-</span>
+                      )}
+                    </td>
+
+                    <td className="py-3 px-4 text-xs">
+                      {group.deliveredByNames.length > 0 ? (
+                        <div className="space-y-0.5">
+                          <p className="font-semibold text-slate-900">
+                            {group.deliveredByNames.join(', ')}
+                          </p>
+                          {group.latestDeliveryDate && (
+                            <p className="text-slate-500 tabular-nums">
+                              {formatDisplayDateTime(group.latestDeliveryDate, group.latestDeliveryTime, ' ')}
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">-</span>
+                      )}
+                    </td>
+
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setHistoryItem(item)}
+                          onClick={() => setHistoryGroupKey(group.groupKey)}
                           className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
-                          title={lang === 'bn' ? 'ডেলিভারি ইতিহাস' : 'Delivery History'}
+                          title={lang === 'bn' ? 'পূর্ণ বিবরণ ও ইতিহাস' : 'Full Breakdown & History'}
                         >
                           <Eye className="w-3.5 h-3.5" />
                         </button>
-                        {item.deliveryStatus === 'Pending' && (
+                        {group.pendingItems.length > 0 && (
                           <button
                             type="button"
-                            onClick={() => openDeliverModal(item)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F26722] hover:bg-[#F26722] text-white text-xs font-medium"
+                            onClick={() => openDeliverGroupModal(group)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F26722] hover:bg-[#D95616] text-white text-xs font-semibold"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            {lang === 'bn' ? 'ডেলিভারি করুন' : 'Deliver'}
+                            {group.pendingItems.length > 1
+                              ? lang === 'bn'
+                                ? `সব ডেলিভারি দিন (${group.pendingItems.length})`
+                                : `Deliver All (${group.pendingItems.length})`
+                              : lang === 'bn'
+                              ? 'ডেলিভারি করুন'
+                              : 'Deliver'}
                           </button>
                         )}
-                        {item.deliveryStatus === 'Delivered' &&
-                          item.deliveryMethod === 'WhatsApp Delivery' &&
-                          item.whatsappConfirmationStatus === 'Pending External Confirmation' && (
-                            <button
-                              type="button"
-                              onClick={() => handleWhatsappConfirm(item)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#F7941D]/55 text-[#B45309] hover:bg-[#FFF8EB] text-xs font-medium"
-                            >
-                              <MessageSquare className="w-3.5 h-3.5" />
-                              {lang === 'bn' ? 'WA নিশ্চিত করুন' : 'Confirm WA'}
-                            </button>
-                          )}
-                        {isSuperAdmin && (
+                        {group.hasPendingWhatsappConfirm && (
                           <button
                             type="button"
-                            onClick={() => openEditDelivery(item)}
-                            className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
-                            title={t.common.edit}
+                            onClick={() => handleWhatsappConfirmGroup(group)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#F7941D]/55 text-[#B45309] hover:bg-[#FFF8EB] text-xs font-medium"
                           >
-                            <Edit2 className="w-3.5 h-3.5" />
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            {lang === 'bn' ? 'WA নিশ্চিত' : 'Confirm WA'}
                           </button>
-                        )}
-                        {isSuperAdmin && (
-                          confirmArchiveId === item.reportId ? (
-                            <div className="inline-flex items-center gap-1 bg-[#FFF0E6] border border-[#9A3406]/35 rounded-lg px-2 py-0.5 text-[11.5px]">
-                              <button
-                                type="button"
-                                onClick={() => handleArchive(item)}
-                                className="text-[#F26722] font-semibold hover:underline"
-                              >
-                                {t.common.yes}
-                              </button>
-                              <span className="text-slate-400">/</span>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmArchiveId(null)}
-                                className="text-slate-600 hover:underline"
-                              >
-                                {t.common.no}
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmArchiveId(item.reportId)}
-                              className="p-1.5 rounded-lg border border-slate-200 text-[#9A3406] hover:bg-[#FFF0E6]"
-                              title={t.common.archive}
-                            >
-                              <Archive className="w-3.5 h-3.5" />
-                            </button>
-                          )
                         )}
                       </div>
                     </td>
                   </tr>
                 ))}
-                {filtered.length === 0 && (
+                {filteredGroups.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="py-10 text-center text-sm text-slate-500">
+                    <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
                       {t.common.noRecords}
                     </td>
                   </tr>

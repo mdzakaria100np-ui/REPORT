@@ -255,6 +255,25 @@ export function getReportCategoryLabel(cat: string, lang: Language): string {
   return cat;
 }
 
+export function getReferralSourceLabel(source: string, lang: Language): string {
+  switch (source) {
+    case 'PC Doctor':
+      return lang === 'bn' ? 'PC Doctor / Staff (পিসি ডাক্তার / স্টাফ)' : 'PC Doctor / Staff';
+    case 'Internal Staff':
+      return lang === 'bn' ? 'Internal Staff / PC Doctor (স্টাফ / পিসি ডাক্তার)' : 'Internal Staff / PC Doctor';
+    case 'Marketing Personnel':
+      return lang === 'bn' ? 'Marketing Personnel / PC Doctor (মার্কেটিং / পিসি ডাক্তার)' : 'Marketing Personnel / PC Doctor';
+    case 'General/Direct':
+      return lang === 'bn' ? 'General / Direct (সাধারণ)' : 'General / Direct';
+    default:
+      return source;
+  }
+}
+
+export function getReportDocKey(record: { docId?: string; reportId: string }): string {
+  return record.docId || record.reportId;
+}
+
 export const CLINICAL_DEPARTMENT_GROUP_LABEL = 'চিকিৎসা ও কনসালটেশন বিভাগ (Clinical / OPD & IPD)';
 
 export const CLINICAL_DEPARTMENTS = [
@@ -376,6 +395,8 @@ export interface Doctor {
   designation: string;
   mobile: string;
   chamberDays: string[];
+  extraChamberDates?: string[];
+  unavailableDates?: string[];
   chamberStartTime: string;
   chamberEndTime: string;
   appointmentFee: number;

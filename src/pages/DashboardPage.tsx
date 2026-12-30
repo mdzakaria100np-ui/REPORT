@@ -431,7 +431,7 @@ export function DashboardPage({ onNavigate, onToast }: DashboardPageProps) {
     return map;
   }, [doctors]);
 
-  const { dailyDoctors, otherWeekFridayDoctors } = useMemo(() => {
+  const { dailyDoctors, otherWeekFridayDoctors, unavailableDoctors } = useMemo(() => {
     const dayAppointments = appointments.filter(
       (a) => a.date === selectedDate && a.appointmentStatus !== 'Cancelled'
     );
@@ -442,17 +442,24 @@ export function DashboardPage({ onNavigate, onToast }: DashboardPageProps) {
       apptsByDoc.set(a.doctorId, list);
     });
 
-    const routineDocs: { doctor: (typeof doctors)[number]; ruleLabelBn?: string }[] = [];
+    const routineDocs: { doctor: (typeof doctors)[number]; ruleLabelBn?: string; isExtraDate?: boolean }[] = [];
     const altWeekDocs: { doctor: (typeof doctors)[number]; ruleLabelBn?: string }[] = [];
+    const offDocs: { doctor: (typeof doctors)[number] }[] = [];
 
     doctors
       .filter((d) => d.status === 'Active')
       .forEach((d) => {
         const check = doesDoctorSitOnDate(d, selectedDate);
         if (check.sits) {
-          routineDocs.push({ doctor: d, ruleLabelBn: check.ruleLabelBn });
+          routineDocs.push({
+            doctor: d,
+            ruleLabelBn: check.ruleLabelBn,
+            isExtraDate: check.reason === 'extra_date',
+          });
         } else if (check.reason === 'wrong_week') {
           altWeekDocs.push({ doctor: d, ruleLabelBn: check.ruleLabelBn });
+        } else if (check.reason === 'unavailable_date') {
+          offDocs.push({ doctor: d });
         }
       });
 
@@ -462,15 +469,21 @@ export function DashboardPage({ onNavigate, onToast }: DashboardPageProps) {
     );
 
     const combined = [
-      ...routineDocs.map(({ doctor, ruleLabelBn }) => ({ doctor, isRoutine: true, ruleLabelBn })),
+      ...routineDocs.map(({ doctor, ruleLabelBn, isExtraDate }) => ({
+        doctor,
+        isRoutine: true,
+        isExtraDate: Boolean(isExtraDate),
+        ruleLabelBn,
+      })),
       ...extraDocs.map((doctor) => ({
         doctor,
         isRoutine: false,
+        isExtraDate: false,
         ruleLabelBn: doesDoctorSitOnDate(doctor, selectedDate).ruleLabelBn,
       })),
     ];
 
-    const enriched = combined.map(({ doctor, isRoutine, ruleLabelBn }) => {
+    const enriched = combined.map(({ doctor, isRoutine, isExtraDate, ruleLabelBn }) => {
       const docAppts = (apptsByDoc.get(doctor.doctorId) || []).sort((a, b) => {
         const typeA = normalizeSerialType(a.serialType) === 'Consultation' ? 0 : 1;
         const typeB = normalizeSerialType(b.serialType) === 'Consultation' ? 0 : 1;
@@ -499,6 +512,7 @@ export function DashboardPage({ onNavigate, onToast }: DashboardPageProps) {
       return {
         doctor,
         isRoutine,
+        isExtraDate,
         ruleLabelBn,
         totalSerials: docAppts.length,
         consultationCount: consultationAppts.length,
@@ -512,7 +526,11 @@ export function DashboardPage({ onNavigate, onToast }: DashboardPageProps) {
       };
     });
 
-    return { dailyDoctors: enriched, otherWeekFridayDoctors: altWeekDocs };
+    return {
+      dailyDoctors: enriched,
+      otherWeekFridayDoctors: altWeekDocs,
+      unavailableDoctors: offDocs,
+    };
   }, [doctors, appointments, selectedDate]);
 
   const handleBookFromDashboard = (doctorId: string, date: string) => {
@@ -1975,7 +1993,7 @@ export function DashboardPage({ onNavigate, onToast }: DashboardPageProps) {
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                {dailyDoctors.map(({ doctor, isRoutine, ruleLabelBn, totalSerials, consultationCount, reportShowCount, presentCount, waitingCount, absentCount, currentWaiting, nextNewSerial, nextReportSerial }) => {
+                {dailyDoctors.map(({ doctor, isRoutine, isExtraDate, ruleLabelBn, totalSerials, consultationCount, reportShowCount, presentCount, waitingCount, absentCount, currentWaiting, nextNewSerial, nextReportSerial }) => {
                   const waitingTel = currentWaiting ? formatTelHref(currentWaiting.patientMobile) : null;
                   const waitingWa = currentWaiting
                     ? formatWhatsappHref(
@@ -2013,12 +2031,18 @@ export function DashboardPage({ onNavigate, onToast }: DashboardPageProps) {
                           </div>
                           <span
                             className={`text-[11.5px] font-bold px-2 py-0.5 rounded-md shrink-0 whitespace-nowrap ${
-                              isRoutine
+                              isExtraDate
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : isRoutine
                                 ? 'bg-orange-100 text-[#F26722]'
                                 : 'bg-amber-100 text-[#7A2B06]'
                             }`}
                           >
-                            {isRoutine
+                            {isExtraDate
+                              ? lang === 'bn'
+                                ? 'অতিরিক্ত দিন'
+                                : 'Extra Date'
+                              : isRoutine
                               ? lang === 'bn'
                                 ? DAY_SHORT_LABELS_BN[selectedWeekday.key] || selectedWeekday.labelBn
                                 : selectedWeekday.labelEn
@@ -2200,6 +2224,17 @@ export function DashboardPage({ onNavigate, onToast }: DashboardPageProps) {
                 >
                   {lang === 'bn' ? 'পরের শুক্রবার দেখুন →' : 'Next Friday →'}
                 </button>
+              </div>
+            )}
+            {/* Unavailable / Off-week Doctors notice */}
+            {unavailableDoctors.length > 0 && (
+              <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50/70 px-4 py-3 text-xs text-rose-950">
+                <strong>
+                  {lang === 'bn'
+                    ? 'এই তারিখে / সপ্তাহে বন্ধ থাকা ডাক্তার:'
+                    : 'Doctors unavailable on this date:'}
+                </strong>{' '}
+                {unavailableDoctors.map(({ doctor }) => doctor.name).join(' · ')}
               </div>
             )}
           </div>

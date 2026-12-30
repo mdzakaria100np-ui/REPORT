@@ -72,7 +72,7 @@ export function hasSurgeryAvailable(doctor: Doctor): boolean {
 
 export interface DoctorDateCheck {
   sits: boolean;
-  reason: 'open' | 'wrong_day' | 'wrong_week' | 'unset';
+  reason: 'open' | 'extra_date' | 'unavailable_date' | 'wrong_day' | 'wrong_week' | 'unset';
   monthlyRule: '1_3' | '2_4' | null;
   ruleLabelBn?: string;
   occurrenceBn?: string;
@@ -86,6 +86,14 @@ export function doesDoctorSitOnDate(doctor: Doctor, dateStr: string): DoctorDate
       : monthlyRule === '2_4'
       ? '২য় ও ৪র্থ শুক্রবার'
       : undefined;
+
+  if (Array.isArray(doctor.unavailableDates) && doctor.unavailableDates.includes(dateStr)) {
+    return { sits: false, reason: 'unavailable_date', monthlyRule, ruleLabelBn };
+  }
+
+  if (Array.isArray(doctor.extraChamberDates) && doctor.extraChamberDates.includes(dateStr)) {
+    return { sits: true, reason: 'extra_date', monthlyRule, ruleLabelBn };
+  }
 
   if (!doctor.chamberDays || doctor.chamberDays.length === 0) {
     return { sits: false, reason: 'unset', monthlyRule, ruleLabelBn };
@@ -130,10 +138,12 @@ export function getNextAvailableDatesForDoctor(
   fromDateStr: string,
   count = 3
 ): string[] {
-  if (!doctor.chamberDays || doctor.chamberDays.length === 0) return [];
+  const hasRegular = Array.isArray(doctor.chamberDays) && doctor.chamberDays.length > 0;
+  const hasExtra = Array.isArray(doctor.extraChamberDates) && doctor.extraChamberDates.length > 0;
+  if (!hasRegular && !hasExtra) return [];
   const results: string[] = [];
   let cursor = fromDateStr;
-  for (let i = 0; i < 60 && results.length < count; i++) {
+  for (let i = 0; i < 90 && results.length < count; i++) {
     if (doesDoctorSitOnDate(doctor, cursor).sits) {
       results.push(cursor);
     }

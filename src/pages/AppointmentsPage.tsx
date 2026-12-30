@@ -13,6 +13,7 @@ import {
   Phone,
   Plus,
   Printer,
+  RotateCcw,
   Search,
   Stethoscope,
   UserCheck,
@@ -32,6 +33,7 @@ import {
   formatSerialCode,
   Gender,
   getAppointmentDocId,
+  getReferralSourceLabel,
   getSerialTypeLabel,
   matchesClinicalDepartment,
   normalizeClinicalDepartment,
@@ -106,6 +108,7 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
   const [showForm, setShowForm] = useState(false);
   const [editingApt, setEditingApt] = useState<Appointment | null>(null);
   const [confirmArchiveDocId, setConfirmArchiveDocId] = useState<string | null>(null);
+  const [confirmCancelDocId, setConfirmCancelDocId] = useState<string | null>(null);
   const [printPreview, setPrintPreview] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -124,6 +127,7 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
     patientAddress: '',
     pcDoctorName: '',
     staffId: '',
+    customStaffName: '',
     marketingId: '',
     referralSource: 'General/Direct' as ReferralSource,
     appointmentFee: '',
@@ -145,6 +149,7 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
     referralSource: 'General/Direct' as ReferralSource,
     pcDoctorName: '',
     staffId: '',
+    customStaffName: '',
     marketingId: '',
     appointmentFee: '600',
     notes: '',
@@ -580,6 +585,7 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
       patientAddress: '',
       pcDoctorName: '',
       staffId: '',
+      customStaffName: '',
       marketingId: '',
       referralSource: 'General/Direct',
       appointmentFee:
@@ -597,7 +603,10 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
 
   const openEditAppointment = (apt: Appointment) => {
     setShowForm(false);
+    setConfirmCancelDocId(null);
     setEditingApt(apt);
+    const hasStaffMatch = Boolean(apt.staffId && staff.some((s) => s.staffId === apt.staffId));
+    const useCustomStaff = !hasStaffMatch && Boolean(apt.staffName && apt.staffName.trim());
     setEditForm({
       date: apt.date,
       serialNumber: String(apt.serialNumber),
@@ -610,7 +619,8 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
       attendanceStatus: apt.attendanceStatus,
       referralSource: apt.referralSource,
       pcDoctorName: apt.pcDoctorName,
-      staffId: apt.staffId,
+      staffId: useCustomStaff ? '__CUSTOM__' : apt.staffId,
+      customStaffName: useCustomStaff ? apt.staffName : '',
       marketingId: apt.marketingId,
       appointmentFee: String(apt.appointmentFee),
       notes: apt.notes,
@@ -627,42 +637,79 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
       return;
     }
 
+    if (
+      !editForm.date ||
+      !editForm.doctorId ||
+      editForm.patientName.trim().length < 2 ||
+      !editForm.patientMobile.trim()
+    ) {
+      onToast('error', t.common.requiredField);
+      return;
+    }
+    if (!isValidBdPhone(editForm.patientMobile)) {
+      onToast('error', t.common.invalidPhone);
+      return;
+    }
+
     if (isSuperAdmin) {
       const serialNum = Number(editForm.serialNumber);
-      if (!editForm.date || !editForm.doctorId || editForm.patientName.trim().length < 2 || !editForm.patientMobile.trim() || !Number.isInteger(serialNum) || serialNum < 1) {
+      if (!Number.isInteger(serialNum) || serialNum < 1) {
         onToast('error', t.common.requiredField);
-        return;
-      }
-      if (!isValidBdPhone(editForm.patientMobile)) {
-        onToast('error', t.common.invalidPhone);
         return;
       }
     }
 
-    const staffObj = staff.find((s) => s.staffId === editForm.staffId);
+    const isCustomStaff = editForm.staffId === '__CUSTOM__';
+    const staffObj = !isCustomStaff ? staff.find((s) => s.staffId === editForm.staffId) : undefined;
+    const resolvedStaffId = isCustomStaff ? 'CUSTOM' : staffObj?.staffId || '';
+    const resolvedStaffName = isCustomStaff
+      ? editForm.customStaffName.trim()
+      : staffObj?.name || '';
     const mktObj = marketingPersons.find((m) => m.marketingId === editForm.marketingId);
     const docObj = doctors.find((d) => d.doctorId === editForm.doctorId);
     const docId = getAppointmentDocId(editingApt);
 
+    const prevType = normalizeSerialType(editingApt.serialType);
+    const slotChanged =
+      editForm.date !== editingApt.date ||
+      editForm.doctorId !== editingApt.doctorId ||
+      editForm.serialType !== prevType;
+
+    let nextDemoSerial = editingApt.serialNumber;
+    if (demoMode) {
+      if (isSuperAdmin) {
+        nextDemoSerial = Math.max(1, Math.trunc(Number(editForm.serialNumber) || 1));
+      } else if (slotChanged) {
+        const sameSlot = appointments.filter(
+          (a) =>
+            (a.docId || a.appointmentId) !== (editingApt.docId || editingApt.appointmentId) &&
+            a.date === editForm.date &&
+            a.doctorId === editForm.doctorId &&
+            normalizeSerialType(a.serialType) === editForm.serialType
+        );
+        nextDemoSerial = (sameSlot.length > 0 ? Math.max(...sameSlot.map((a) => a.serialNumber)) : 0) + 1;
+      }
+    }
+
     const updates: Partial<Appointment> = {
+      date: editForm.date,
+      doctorId: docObj?.doctorId || editForm.doctorId,
+      doctorName: docObj?.name || editingApt.doctorName,
+      patientName: editForm.patientName.trim(),
+      patientMobile: editForm.patientMobile.trim(),
+      patientAddress: editForm.patientAddress.trim(),
       ...(isSuperAdmin
-        ? {
-            date: editForm.date,
-            serialNumber: Math.max(1, Math.trunc(Number(editForm.serialNumber) || 1)),
-            doctorId: docObj?.doctorId || editForm.doctorId,
-            doctorName: docObj?.name || editingApt.doctorName,
-            patientName: editForm.patientName.trim(),
-            patientMobile: editForm.patientMobile.trim(),
-            patientAddress: editForm.patientAddress.trim(),
-          }
+        ? { serialNumber: Math.max(1, Math.trunc(Number(editForm.serialNumber) || 1)) }
+        : demoMode && slotChanged
+        ? { serialNumber: nextDemoSerial }
         : {}),
       serialType: editForm.serialType,
       appointmentStatus: editForm.appointmentStatus,
       attendanceStatus: editForm.attendanceStatus,
       referralSource: editForm.referralSource,
       pcDoctorName: editForm.pcDoctorName.trim(),
-      staffId: staffObj?.staffId || '',
-      staffName: staffObj?.name || '',
+      staffId: resolvedStaffId,
+      staffName: resolvedStaffName,
       marketingId: mktObj?.marketingId || '',
       marketingPersonName: mktObj?.name || '',
       appointmentFee: fee,
@@ -724,7 +771,10 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
 
     const doctor = doctors.find((d) => d.doctorId === form.doctorId);
     if (!doctor) return;
-    const staffObj = staff.find((s) => s.staffId === form.staffId);
+    const isCustomStaff = form.staffId === '__CUSTOM__';
+    const staffObj = !isCustomStaff ? staff.find((s) => s.staffId === form.staffId) : undefined;
+    const resolvedStaffId = isCustomStaff ? 'CUSTOM' : staffObj?.staffId || '';
+    const resolvedStaffName = isCustomStaff ? form.customStaffName.trim() : staffObj?.name || '';
     const mktObj = marketingPersons.find((m) => m.marketingId === form.marketingId);
 
     setSaving(true);
@@ -806,8 +856,8 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
           patientMobile: form.patientMobile.trim(),
           patientAddress: form.patientAddress.trim(),
           pcDoctorName: form.pcDoctorName.trim(),
-          staffId: staffObj?.staffId || '',
-          staffName: staffObj?.name || '',
+          staffId: resolvedStaffId,
+          staffName: resolvedStaffName,
           marketingId: mktObj?.marketingId || '',
           marketingPersonName: mktObj?.name || '',
           referralSource: form.referralSource,
@@ -833,8 +883,8 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
             patientMobile: form.patientMobile.trim(),
             patientAddress: form.patientAddress.trim(),
             pcDoctorName: form.pcDoctorName.trim(),
-            staffId: staffObj?.staffId || '',
-            staffName: staffObj?.name || '',
+            staffId: resolvedStaffId,
+            staffName: resolvedStaffName,
             marketingId: mktObj?.marketingId || '',
             marketingPersonName: mktObj?.name || '',
             referralSource: form.referralSource,
@@ -930,7 +980,7 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
         { header: 'Patient ID', value: (r) => r.patientId },
         { header: 'Patient Name', value: (r) => r.patientName },
         { header: 'Mobile', value: (r) => r.patientMobile },
-        { header: 'Referral Source', value: (r) => r.referralSource },
+        { header: 'Referral Source', value: (r) => getReferralSourceLabel(r.referralSource, lang) },
         { header: 'PC Doctor', value: (r) => r.pcDoctorName },
         { header: 'Staff', value: (r) => r.staffName },
         { header: 'Marketing', value: (r) => r.marketingPersonName },
@@ -1410,24 +1460,24 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
             <span className="text-xs font-mono text-slate-500">{editingApt.appointmentId}</span>
           </div>
 
-          {isSuperAdmin && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 bg-[#FFF0E6]/60 border border-[#F26722]/25 rounded-lg p-3.5">
-              <div>
-                <label className="block text-xs font-medium text-[#5C1F05] mb-1">
-                  {t.common.date} *
-                </label>
-                <input
-                  type="date"
-                  value={editForm.date}
-                  onChange={(e) => setEditForm({ ...editForm, date: e.target.value })}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg tabular-nums"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#5C1F05] mb-1">
-                  {lang === 'bn' ? 'সিরিয়াল নং *' : 'Serial No *'}
-                </label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 bg-[#FFF0E6]/60 border border-[#F26722]/25 rounded-lg p-3.5">
+            <div>
+              <label className="block text-xs font-medium text-[#5C1F05] mb-1">
+                {t.common.date} *
+              </label>
+              <input
+                type="date"
+                value={editForm.date}
+                onChange={(e) => setEditForm({ ...editForm, date: e.target.value })}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg tabular-nums"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#5C1F05] mb-1">
+                {lang === 'bn' ? 'ক্রমিক / সিরিয়াল নং' : 'Serial No'}
+              </label>
+              {isSuperAdmin ? (
                 <input
                   type="number"
                   min="1"
@@ -1436,61 +1486,70 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                   className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg tabular-nums"
                   required
                 />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#5C1F05] mb-1">
-                  {lang === 'bn' ? 'ডাক্তার *' : 'Doctor *'}
-                </label>
-                <select
-                  value={editForm.doctorId}
-                  onChange={(e) => setEditForm({ ...editForm, doctorId: e.target.value })}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  required
-                >
-                  {doctors.map((d) => (
-                    <option key={d.doctorId} value={d.doctorId}>
-                      {d.name} ({getDoctorDept(d.specialty)})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#5C1F05] mb-1">
-                  {lang === 'bn' ? 'রোগীর নাম *' : 'Patient Name *'}
-                </label>
-                <input
-                  type="text"
-                  value={editForm.patientName}
-                  onChange={(e) => setEditForm({ ...editForm, patientName: e.target.value })}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#5C1F05] mb-1">
-                  {lang === 'bn' ? 'রোগীর মোবাইল *' : 'Patient Mobile *'}
-                </label>
-                <input
-                  type="text"
-                  value={editForm.patientMobile}
-                  onChange={(e) => setEditForm({ ...editForm, patientMobile: e.target.value })}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg tabular-nums"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-[#5C1F05] mb-1">
-                  {lang === 'bn' ? 'রোগীর ঠিকানা' : 'Patient Address'}
-                </label>
-                <input
-                  type="text"
-                  value={editForm.patientAddress}
-                  onChange={(e) => setEditForm({ ...editForm, patientAddress: e.target.value })}
-                  className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
-                />
-              </div>
+              ) : (
+                <div className="w-full px-3 py-2 text-sm bg-white/70 border border-slate-200 rounded-lg tabular-nums font-bold text-[#5C1F05]">
+                  {formatSerialCode(editingApt.serialNumber, editForm.serialType)}
+                  <span className="block text-[10.5px] font-normal text-slate-500">
+                    {lang === 'bn'
+                      ? 'ডাক্তার/তারিখ/ধরন বদলালে নতুন ক্রমিক অটোমেটিক হবে'
+                      : 'Auto-assigns next unique serial if doctor/date/type changes'}
+                  </span>
+                </div>
+              )}
             </div>
-          )}
+            <div>
+              <label className="block text-xs font-medium text-[#5C1F05] mb-1">
+                {lang === 'bn' ? 'ডাক্তার *' : 'Doctor *'}
+              </label>
+              <select
+                value={editForm.doctorId}
+                onChange={(e) => setEditForm({ ...editForm, doctorId: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                required
+              >
+                {doctors.map((d) => (
+                  <option key={d.doctorId} value={d.doctorId}>
+                    {d.name} ({getDoctorDept(d.specialty)})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#5C1F05] mb-1">
+                {lang === 'bn' ? 'রোগীর নাম *' : 'Patient Name *'}
+              </label>
+              <input
+                type="text"
+                value={editForm.patientName}
+                onChange={(e) => setEditForm({ ...editForm, patientName: e.target.value })}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#5C1F05] mb-1">
+                {lang === 'bn' ? 'রোগীর মোবাইল *' : 'Patient Mobile *'}
+              </label>
+              <input
+                type="text"
+                value={editForm.patientMobile}
+                onChange={(e) => setEditForm({ ...editForm, patientMobile: e.target.value })}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg tabular-nums"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#5C1F05] mb-1">
+                {lang === 'bn' ? 'রোগীর ঠিকানা' : 'Patient Address'}
+              </label>
+              <input
+                type="text"
+                value={editForm.patientAddress}
+                onChange={(e) => setEditForm({ ...editForm, patientAddress: e.target.value })}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
@@ -1564,16 +1623,16 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                 onChange={(e) => setEditForm({ ...editForm, referralSource: e.target.value as ReferralSource })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
-                <option value="General/Direct">General / Direct</option>
-                <option value="PC Doctor">PC Doctor</option>
-                <option value="Internal Staff">Internal Staff</option>
-                <option value="Marketing Personnel">Marketing Personnel</option>
+                <option value="General/Direct">{getReferralSourceLabel('General/Direct', lang)}</option>
+                <option value="PC Doctor">{getReferralSourceLabel('PC Doctor', lang)}</option>
+                <option value="Internal Staff">{getReferralSourceLabel('Internal Staff', lang)}</option>
+                <option value="Marketing Personnel">{getReferralSourceLabel('Marketing Personnel', lang)}</option>
               </select>
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'পিসি ডাক্তার' : 'PC Doctor Name'}
+                {lang === 'bn' ? 'পিসি ডাক্তারের নাম (যদি জড়িত থাকে)' : 'PC Doctor Name'}
               </label>
               <PcDoctorAutocomplete
                 value={editForm.pcDoctorName}
@@ -1582,22 +1641,57 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
               />
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'দায়িত্বপ্রাপ্ত স্টাফ' : 'Staff Name'}
-              </label>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-medium text-slate-700">
+                  {lang === 'bn' ? 'সিরিয়ালদাতা স্টাফের নাম' : 'Booking Staff Name'}
+                </label>
+                {userAccount?.fullName && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditForm({
+                        ...editForm,
+                        staffId: '__CUSTOM__',
+                        customStaffName: userAccount.fullName,
+                      })
+                    }
+                    className="text-[11px] font-semibold text-[#C9480B] hover:underline"
+                  >
+                    {lang === 'bn' ? 'নিজের নাম' : 'Use my name'}
+                  </button>
+                )}
+              </div>
               <select
                 value={editForm.staffId}
-                onChange={(e) => setEditForm({ ...editForm, staffId: e.target.value })}
+                onChange={(e) =>
+                  setEditForm({
+                    ...editForm,
+                    staffId: e.target.value,
+                    customStaffName: e.target.value === '__CUSTOM__' ? editForm.customStaffName : '',
+                  })
+                }
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
-                <option value="">-- Optional --</option>
+                <option value="">{lang === 'bn' ? '-- স্টাফ নির্বাচন করুন --' : '-- Optional --'}</option>
                 {activeStaff.map((s) => (
                   <option key={s.staffId} value={s.staffId}>
                     #{s.staffNumber} {s.name}
                   </option>
                 ))}
+                <option value="__CUSTOM__">
+                  {lang === 'bn' ? '✎ অন্য স্টাফ (নাম লিখুন)' : '✎ Other staff (type name)'}
+                </option>
               </select>
+              {editForm.staffId === '__CUSTOM__' && (
+                <input
+                  type="text"
+                  value={editForm.customStaffName}
+                  onChange={(e) => setEditForm({ ...editForm, customStaffName: e.target.value })}
+                  placeholder={lang === 'bn' ? 'স্টাফের নাম লিখুন...' : 'Type staff name...'}
+                  className="w-full px-3 py-1.5 text-sm border border-orange-300 rounded-lg bg-orange-50/40"
+                />
+              )}
             </div>
 
             <div>
@@ -1618,7 +1712,7 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
               </select>
             </div>
 
-            <div>
+            <div className="sm:col-span-2 lg:col-span-4">
               <label className="block text-xs font-medium text-slate-700 mb-1">{t.common.notes}</label>
               <input
                 type="text"
@@ -1629,21 +1723,50 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setEditingApt(null)}
-              className="px-4 py-2 text-xs font-medium border border-slate-300 rounded-lg text-slate-700"
-            >
-              {t.common.cancel}
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-4 py-2 text-xs font-medium bg-[#F26722] hover:bg-[#F26722] text-white rounded-lg"
-            >
-              {saving ? t.common.loading : t.common.update}
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+            <div>
+              {editingApt.appointmentStatus !== 'Cancelled' ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await quickUpdateStatus(editingApt, 'Cancelled', editingApt.attendanceStatus);
+                    setEditingApt(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100"
+                >
+                  <XCircle className="w-3.5 h-3.5" />
+                  {lang === 'bn' ? 'এই সিরিয়াল বাতিল করুন' : 'Cancel This Serial'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await quickUpdateStatus(editingApt, 'Booked', 'Waiting');
+                    setEditingApt(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  {lang === 'bn' ? 'সিরিয়াল পুনরায় চালু করুন' : 'Restore Serial'}
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingApt(null)}
+                className="px-4 py-2 text-xs font-medium border border-slate-300 rounded-lg text-slate-700"
+              >
+                {t.common.cancel}
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="px-4 py-2 text-xs font-medium bg-[#F26722] hover:bg-[#C9480B] text-white rounded-lg"
+              >
+                {saving ? t.common.loading : t.common.update}
+              </button>
+            </div>
           </div>
         </form>
       )}
@@ -1875,11 +1998,20 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                         : `Scheduled on this date (${formDoctorOptions.open.length})`
                     }
                   >
-                    {formDoctorOptions.open.map((d) => (
-                      <option key={d.doctorId} value={d.doctorId}>
-                        {d.name} — {formatBDT(d.appointmentFee, lang)} ✓
-                      </option>
-                    ))}
+                    {formDoctorOptions.open.map((d) => {
+                      const check = form.date ? doesDoctorSitOnDate(d, form.date) : null;
+                      const extraTag =
+                        check?.reason === 'extra_date'
+                          ? lang === 'bn'
+                            ? ' (+ অতিরিক্ত দিন)'
+                            : ' (+ Extra Date)'
+                          : '';
+                      return (
+                        <option key={d.doctorId} value={d.doctorId}>
+                          {d.name} — {formatBDT(d.appointmentFee, lang)} ✓{extraTag}
+                        </option>
+                      );
+                    })}
                   </optgroup>
                 )}
                 {formDoctorOptions.other.length > 0 && (
@@ -1893,7 +2025,11 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                     {formDoctorOptions.other.map((d) => {
                       const check = form.date ? doesDoctorSitOnDate(d, form.date) : null;
                       const noteTag =
-                        check?.reason === 'wrong_week' && check.ruleLabelBn
+                        check?.reason === 'unavailable_date'
+                          ? lang === 'bn'
+                            ? ' (বন্ধ/ছুটি)'
+                            : ' (Off)'
+                          : check?.reason === 'wrong_week' && check.ruleLabelBn
                           ? ` (${check.ruleLabelBn})`
                           : ` (${formatChamberDays(d.chamberDays)})`;
                       return (
@@ -1928,15 +2064,27 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                 {isFormDoctorSitting !== null && (
                   <span
                     className={`text-[11.5px] font-semibold px-1.5 py-0.5 rounded whitespace-nowrap ${
-                      isFormDoctorSitting
+                      formDoctorDateCheck?.reason === 'extra_date'
+                        ? 'bg-emerald-700 text-white'
+                        : isFormDoctorSitting
                         ? 'bg-[#F26722] text-white'
+                        : formDoctorDateCheck?.reason === 'unavailable_date'
+                        ? 'bg-rose-200 text-rose-900'
                         : 'bg-amber-200 text-[#7A2B06]'
                     }`}
                   >
-                    {isFormDoctorSitting
+                    {formDoctorDateCheck?.reason === 'extra_date'
+                      ? lang === 'bn'
+                        ? 'অতিরিক্ত দিন'
+                        : 'Extra Date'
+                      : isFormDoctorSitting
                       ? lang === 'bn'
                         ? 'চেম্বার আছে'
                         : 'Open'
+                      : formDoctorDateCheck?.reason === 'unavailable_date'
+                      ? lang === 'bn'
+                        ? 'বন্ধ / ছুটি'
+                        : 'Unavailable'
                       : formDoctorDateCheck?.reason === 'wrong_week'
                       ? lang === 'bn'
                         ? 'অন্য সপ্তাহ'
@@ -2081,7 +2229,11 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                 {isFormDoctorSitting === false && (
                   <div className="text-xs font-medium text-[#7A2B06] bg-amber-100 border border-amber-300 rounded-lg px-3 py-2.5 space-y-2">
                     <p>
-                      {formDoctorDateCheck?.reason === 'wrong_week' && formDoctorDateCheck.ruleLabelBn
+                      {formDoctorDateCheck?.reason === 'unavailable_date'
+                        ? lang === 'bn'
+                          ? `সতর্কতা: ${selectedFormDoctor.name} এই তারিখে / সপ্তাহে বন্ধ (ছুটিতে) হিসেবে চিহ্নিত আছেন। তবুও চাইলে বিশেষ প্রয়োজনে সিরিয়াল নিতে পারবেন।`
+                          : `Warning: ${selectedFormDoctor.name} is marked unavailable / off on this date. You may still proceed if needed.`
+                        : formDoctorDateCheck?.reason === 'wrong_week' && formDoctorDateCheck.ruleLabelBn
                         ? lang === 'bn'
                           ? `নোট: নির্বাচিত তারিখটি মাসের ${formDoctorDateCheck.occurrenceBn} শুক্রবার। ${selectedFormDoctor.name} বসেন ${formDoctorDateCheck.ruleLabelBn}। তবুও চাইলে এই তারিখে সিরিয়াল সংরক্ষণ করতে পারবেন।`
                           : `Note: Selected Friday is the ${formDoctorDateCheck.occurrenceBn} Friday of the month. This doctor visits on ${formDoctorDateCheck.ruleLabelBn}. You may still proceed if needed.`
@@ -2211,16 +2363,16 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                     }
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
-                    <option value="General/Direct">General / Direct</option>
-                    <option value="PC Doctor">PC Doctor</option>
-                    <option value="Internal Staff">Internal Staff</option>
-                    <option value="Marketing Personnel">Marketing Personnel</option>
+                    <option value="General/Direct">{getReferralSourceLabel('General/Direct', lang)}</option>
+                    <option value="PC Doctor">{getReferralSourceLabel('PC Doctor', lang)}</option>
+                    <option value="Internal Staff">{getReferralSourceLabel('Internal Staff', lang)}</option>
+                    <option value="Marketing Personnel">{getReferralSourceLabel('Marketing Personnel', lang)}</option>
                   </select>
                 </div>
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    {lang === 'bn' ? 'পিসি ডাক্তার (যদি থাকে)' : 'PC Doctor Name'}
+                    {lang === 'bn' ? 'পিসি ডাক্তারের নাম (যদি জড়িত থাকে)' : 'PC Doctor Name'}
                   </label>
                   <PcDoctorAutocomplete
                     value={form.pcDoctorName}
@@ -2229,22 +2381,57 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    {lang === 'bn' ? 'দায়িত্বপ্রাপ্ত স্টাফ' : 'Staff Name'}
-                  </label>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-medium text-slate-700">
+                      {lang === 'bn' ? 'সিরিয়ালদাতা স্টাফের নাম' : 'Booking Staff Name'}
+                    </label>
+                    {userAccount?.fullName && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm({
+                            ...form,
+                            staffId: '__CUSTOM__',
+                            customStaffName: userAccount.fullName,
+                          })
+                        }
+                        className="text-[11px] font-semibold text-[#C9480B] hover:underline"
+                      >
+                        {lang === 'bn' ? 'নিজের নাম' : 'Use my name'}
+                      </button>
+                    )}
+                  </div>
                   <select
                     value={form.staffId}
-                    onChange={(e) => setForm({ ...form, staffId: e.target.value })}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        staffId: e.target.value,
+                        customStaffName: e.target.value === '__CUSTOM__' ? form.customStaffName : '',
+                      })
+                    }
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
-                    <option value="">-- Optional --</option>
+                    <option value="">{lang === 'bn' ? '-- স্টাফ নির্বাচন করুন --' : '-- Optional --'}</option>
                     {activeStaff.map((s) => (
                       <option key={s.staffId} value={s.staffId}>
                         #{s.staffNumber} {s.name}
                       </option>
                     ))}
+                    <option value="__CUSTOM__">
+                      {lang === 'bn' ? '✎ অন্য স্টাফ (নাম লিখুন)' : '✎ Other staff (type name)'}
+                    </option>
                   </select>
+                  {form.staffId === '__CUSTOM__' && (
+                    <input
+                      type="text"
+                      value={form.customStaffName}
+                      onChange={(e) => setForm({ ...form, customStaffName: e.target.value })}
+                      placeholder={lang === 'bn' ? 'স্টাফের নাম লিখুন...' : 'Type staff name...'}
+                      className="w-full px-3 py-1.5 text-sm border border-orange-300 rounded-lg bg-orange-50/40"
+                    />
+                  )}
                 </div>
 
                 <div>
@@ -2489,8 +2676,8 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                 <table className="w-full text-left border-collapse text-[11.5px] border border-slate-700">
                   <thead>
                     <tr className="bg-slate-100 print:bg-slate-100 border-b border-slate-700">
-                      <th className="py-1.5 px-2 border-r border-slate-400 w-[60px] text-center">
-                        {lang === 'bn' ? 'সিরিয়াল' : 'Serial'}
+                      <th className="py-1.5 px-2 border-r border-slate-400 w-[64px] text-center">
+                        {lang === 'bn' ? 'ক্রমিক' : 'SL'}
                       </th>
                       {!selectedFilterDoctor && (
                         <th className="py-1.5 px-2 border-r border-slate-400">
@@ -2500,19 +2687,19 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                       <th className="py-1.5 px-2 border-r border-slate-400">
                         {lang === 'bn' ? 'রোগীর নাম ও ঠিকানা' : 'Patient Name & Address'}
                       </th>
-                      <th className="py-1.5 px-2 border-r border-slate-400 w-[105px]">
+                      <th className="py-1.5 px-2 border-r border-slate-400 w-[102px]">
                         {lang === 'bn' ? 'মোবাইল' : 'Mobile'}
                       </th>
                       <th className="py-1.5 px-2 border-r border-slate-400">
-                        {lang === 'bn' ? 'উৎস / রেফার' : 'Source / Ref'}
+                        {lang === 'bn' ? 'স্টাফ / পিসি ডাক্তার / উৎস' : 'Staff / PC Dr / Source'}
                       </th>
                       <th className="py-1.5 px-2 border-r border-slate-400 text-right w-[68px]">
                         {lang === 'bn' ? 'ফি (৳)' : 'Fee'}
                       </th>
-                      <th className="py-1.5 px-2 border-r border-slate-400 text-center w-[74px]">
+                      <th className="py-1.5 px-2 border-r border-slate-400 text-center w-[70px]">
                         {lang === 'bn' ? 'উপস্থিতি' : 'Status'}
                       </th>
-                      <th className="py-1.5 px-2 text-center w-[88px]">
+                      <th className="py-1.5 px-2 text-center w-[84px]">
                         {lang === 'bn' ? 'মন্তব্য / স্বাক্ষর' : 'Remarks'}
                       </th>
                     </tr>
@@ -2520,13 +2707,18 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                   <tbody>
                     {printConsultationList.map((a) => {
                       const isCancelled = a.appointmentStatus === 'Cancelled';
+                      const attrLines = [
+                        a.staffName ? `${lang === 'bn' ? 'স্টাফ' : 'Staff'}: ${a.staffName}` : '',
+                        a.pcDoctorName ? `${lang === 'bn' ? 'পিসি ডা.' : 'PC Dr'}: ${a.pcDoctorName}` : '',
+                        a.marketingPersonName ? `${lang === 'bn' ? 'মার্কেটিং' : 'Mkt'}: ${a.marketingPersonName}` : '',
+                      ].filter(Boolean);
                       return (
                         <tr
                           key={a.appointmentId}
                           className={`border-b border-slate-400 print:break-inside-avoid ${isCancelled ? 'text-slate-500 line-through' : ''}`}
                         >
                           <td className="py-1.5 px-2 border-r border-slate-400 font-bold text-center tabular-nums">
-                            #{a.serialNumber}
+                            {a.serialNumber}
                           </td>
                           {!selectedFilterDoctor && (
                             <td className="py-1.5 px-2 border-r border-slate-400">{a.doctorName}</td>
@@ -2540,8 +2732,14 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                           <td className="py-1.5 px-2 border-r border-slate-400 tabular-nums">
                             {a.patientMobile}
                           </td>
-                          <td className="py-1.5 px-2 border-r border-slate-400">
-                            {a.pcDoctorName || a.staffName || a.marketingPersonName || a.referralSource}
+                          <td className="py-1.5 px-2 border-r border-slate-400 text-[10.5px] leading-snug">
+                            {attrLines.length > 0
+                              ? attrLines.map((line) => (
+                                  <span key={line} className="block">
+                                    {line}
+                                  </span>
+                                ))
+                              : getReferralSourceLabel(a.referralSource, lang)}
                           </td>
                           <td className="py-1.5 px-2 border-r border-slate-400 text-right tabular-nums">
                             {formatBDT(a.appointmentFee, lang)}
@@ -2588,8 +2786,8 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                 <table className="w-full text-left border-collapse text-[11.5px] border border-slate-700">
                   <thead>
                     <tr className="bg-slate-100 print:bg-slate-100 border-b border-slate-700">
-                      <th className="py-1.5 px-2 border-r border-slate-400 w-[60px] text-center">
-                        {lang === 'bn' ? 'সিরিয়াল' : 'Serial'}
+                      <th className="py-1.5 px-2 border-r border-slate-400 w-[64px] text-center">
+                        {lang === 'bn' ? 'ক্রমিক' : 'SL'}
                       </th>
                       {!selectedFilterDoctor && (
                         <th className="py-1.5 px-2 border-r border-slate-400">
@@ -2599,19 +2797,19 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                       <th className="py-1.5 px-2 border-r border-slate-400">
                         {lang === 'bn' ? 'রোগীর নাম ও ঠিকানা' : 'Patient Name & Address'}
                       </th>
-                      <th className="py-1.5 px-2 border-r border-slate-400 w-[105px]">
+                      <th className="py-1.5 px-2 border-r border-slate-400 w-[102px]">
                         {lang === 'bn' ? 'মোবাইল' : 'Mobile'}
                       </th>
                       <th className="py-1.5 px-2 border-r border-slate-400">
-                        {lang === 'bn' ? 'উৎস / রেফার' : 'Source / Ref'}
+                        {lang === 'bn' ? 'স্টাফ / পিসি ডাক্তার / উৎস' : 'Staff / PC Dr / Source'}
                       </th>
                       <th className="py-1.5 px-2 border-r border-slate-400 text-right w-[68px]">
                         {lang === 'bn' ? 'ফি (৳)' : 'Fee'}
                       </th>
-                      <th className="py-1.5 px-2 border-r border-slate-400 text-center w-[74px]">
+                      <th className="py-1.5 px-2 border-r border-slate-400 text-center w-[70px]">
                         {lang === 'bn' ? 'উপস্থিতি' : 'Status'}
                       </th>
-                      <th className="py-1.5 px-2 text-center w-[88px]">
+                      <th className="py-1.5 px-2 text-center w-[84px]">
                         {lang === 'bn' ? 'মন্তব্য / স্বাক্ষর' : 'Remarks'}
                       </th>
                     </tr>
@@ -2619,13 +2817,21 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                   <tbody>
                     {printReportShowList.map((a) => {
                       const isCancelled = a.appointmentStatus === 'Cancelled';
+                      const attrLines = [
+                        a.staffName ? `${lang === 'bn' ? 'স্টাফ' : 'Staff'}: ${a.staffName}` : '',
+                        a.pcDoctorName ? `${lang === 'bn' ? 'পিসি ডা.' : 'PC Dr'}: ${a.pcDoctorName}` : '',
+                        a.marketingPersonName ? `${lang === 'bn' ? 'মার্কেটিং' : 'Mkt'}: ${a.marketingPersonName}` : '',
+                      ].filter(Boolean);
                       return (
                         <tr
                           key={a.appointmentId}
                           className={`border-b border-slate-400 print:break-inside-avoid ${isCancelled ? 'text-slate-500 line-through' : ''}`}
                         >
                           <td className="py-1.5 px-2 border-r border-slate-400 font-bold text-center tabular-nums">
-                            R-{a.serialNumber}
+                            {a.serialNumber}
+                            <span className="block text-[9.5px] font-normal text-slate-600">
+                              R-{a.serialNumber}
+                            </span>
                           </td>
                           {!selectedFilterDoctor && (
                             <td className="py-1.5 px-2 border-r border-slate-400">{a.doctorName}</td>
@@ -2639,8 +2845,14 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                           <td className="py-1.5 px-2 border-r border-slate-400 tabular-nums">
                             {a.patientMobile}
                           </td>
-                          <td className="py-1.5 px-2 border-r border-slate-400">
-                            {a.pcDoctorName || a.staffName || a.marketingPersonName || a.referralSource}
+                          <td className="py-1.5 px-2 border-r border-slate-400 text-[10.5px] leading-snug">
+                            {attrLines.length > 0
+                              ? attrLines.map((line) => (
+                                  <span key={line} className="block">
+                                    {line}
+                                  </span>
+                                ))
+                              : getReferralSourceLabel(a.referralSource, lang)}
                           </td>
                           <td className="py-1.5 px-2 border-r border-slate-400 text-right tabular-nums">
                             {formatBDT(a.appointmentFee, lang)}
@@ -2713,8 +2925,11 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                   return (
                     <tr key={apt.appointmentId} className="hover:bg-slate-50/70">
                       <td className="py-3 px-4 font-bold tabular-nums text-[#5C1F05]">
-                        <span className={isReportShow ? 'text-[#047857]' : 'text-[#5C1F05]'}>
-                          {formatSerialCode(apt.serialNumber, apt.serialType)}
+                        <span className={`text-base ${isReportShow ? 'text-[#047857]' : 'text-[#5C1F05]'}`}>
+                          {apt.serialNumber}
+                        </span>
+                        <span className={`ml-1.5 text-[11px] font-semibold ${isReportShow ? 'text-[#047857]' : 'text-slate-500'}`}>
+                          ({formatSerialCode(apt.serialNumber, apt.serialType)})
                         </span>
                         <span
                           className={`block text-[11px] font-semibold mt-0.5 ${
@@ -2735,11 +2950,29 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                         <p className="font-semibold text-slate-900">{apt.patientName}</p>
                         <p className="text-xs text-slate-500 tabular-nums">{apt.patientMobile} · {apt.patientId}</p>
                       </td>
-                      <td className="py-3 px-4 text-xs text-slate-600">
-                        <p>{apt.referralSource}</p>
-                        <p className="text-slate-500">
-                          {[apt.pcDoctorName, apt.staffName, apt.marketingPersonName].filter(Boolean).join(' · ') || '-'}
-                        </p>
+                      <td className="py-3 px-4 text-xs text-slate-600 space-y-0.5">
+                        <p className="font-medium text-slate-700">{getReferralSourceLabel(apt.referralSource, lang)}</p>
+                        {apt.staffName && (
+                          <p className="text-[11.5px] text-slate-700">
+                            <span className="font-semibold text-[#C9480B]">
+                              {lang === 'bn' ? 'স্টাফ:' : 'Staff:'}
+                            </span>{' '}
+                            {apt.staffName}
+                          </p>
+                        )}
+                        {apt.pcDoctorName && (
+                          <p className="text-[11.5px] text-slate-700">
+                            <span className="font-semibold text-emerald-700">
+                              {lang === 'bn' ? 'পিসি ডা.:' : 'PC Dr:'}
+                            </span>{' '}
+                            {apt.pcDoctorName}
+                          </p>
+                        )}
+                        {apt.marketingPersonName && (
+                          <p className="text-[11.5px] text-slate-500">
+                            {lang === 'bn' ? 'মার্কেটিং:' : 'Mkt:'} {apt.marketingPersonName}
+                          </p>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-right tabular-nums font-medium text-slate-900">
                         {formatBDT(apt.appointmentFee, lang)}
@@ -2790,14 +3023,49 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                           >
                             <UserX className="w-3.5 h-3.5" />
                           </button>
-                          {apt.appointmentStatus !== 'Cancelled' && (
+                          {apt.appointmentStatus !== 'Cancelled' ? (
+                            confirmCancelDocId === aptDocId ? (
+                              <div className="inline-flex items-center gap-1 bg-rose-50 border border-rose-300 rounded-lg px-2 py-0.5 text-[11.5px]">
+                                <span className="text-rose-800 font-semibold">
+                                  {lang === 'bn' ? 'বাতিল?' : 'Cancel?'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await quickUpdateStatus(apt, 'Cancelled', apt.attendanceStatus);
+                                    setConfirmCancelDocId(null);
+                                  }}
+                                  className="text-rose-700 font-bold hover:underline"
+                                >
+                                  {t.common.yes}
+                                </button>
+                                <span className="text-slate-400">/</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmCancelDocId(null)}
+                                  className="text-slate-600 hover:underline"
+                                >
+                                  {t.common.no}
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmCancelDocId(aptDocId)}
+                                className="p-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50"
+                                title={lang === 'bn' ? 'সিরিয়াল বাতিল করুন' : 'Cancel Serial'}
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                              </button>
+                            )
+                          ) : (
                             <button
                               type="button"
-                              onClick={() => quickUpdateStatus(apt, 'Cancelled', apt.attendanceStatus)}
-                              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
-                              title={lang === 'bn' ? 'সিরিয়াল বাতিল' : 'Cancel Serial'}
+                              onClick={() => quickUpdateStatus(apt, 'Booked', 'Waiting')}
+                              className="p-1.5 rounded-lg border border-emerald-200 text-emerald-700 hover:bg-emerald-50"
+                              title={lang === 'bn' ? 'সিরিয়াল পুনরায় চালু করুন' : 'Restore Serial'}
                             >
-                              <XCircle className="w-3.5 h-3.5" />
+                              <RotateCcw className="w-3.5 h-3.5" />
                             </button>
                           )}
                           <button

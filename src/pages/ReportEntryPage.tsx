@@ -1,10 +1,13 @@
 import { FormEvent, useMemo, useState } from 'react';
 import {
-  AlertCircle,
   Archive,
   Calendar,
+  Check,
+  CheckCircle2,
+  Clock,
   Edit2,
   FileSpreadsheet,
+  Info,
   Plus,
   Printer,
   Search,
@@ -13,14 +16,25 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useHospitalData } from '../context/HospitalDataContext';
 import { TRANSLATIONS } from '../i18n/translations';
-import { getReportCategoryLabel, PageKey, REPORT_CATEGORY_OPTIONS, ReportCategory, ReportEntry, ReportEntryStatus } from '../types/hospital';
-import { savePatient, softArchiveReportPair, upsertReportEntrySynced } from '../services/firestoreService';
+import {
+  getReportCategoryLabel,
+  getReportDocKey,
+  PageKey,
+  REPORT_CATEGORY_OPTIONS,
+  ReportCategory,
+  ReportEntry,
+  ReportEntryStatus,
+} from '../types/hospital';
+import {
+  createMultiCategoryReportEntriesSafe,
+  softArchiveReportPair,
+  upsertReportEntrySynced,
+} from '../services/firestoreService';
 import {
   formatDisplayDate,
   generateRecordId,
   getDhakaDateString,
   getDhakaYearMonth,
-  isValidBdPhone,
   sanitizeId,
 } from '../utils/timezone';
 import { exportToExcel } from '../utils/exportUtils';
@@ -29,6 +43,18 @@ import { PrintReportLayout } from '../components/PrintReportLayout';
 const CATEGORIES: ReportCategory[] = REPORT_CATEGORY_OPTIONS;
 
 type PeriodMode = 'all' | 'daily' | 'monthly';
+
+interface GroupedReportEntry {
+  groupKey: string;
+  reportId: string;
+  date: string;
+  entries: ReportEntry[];
+  pendingCount: number;
+  deliveredCount: number;
+  cancelledCount: number;
+  deliveredByNames: string[];
+  overallStatus: 'Delivered' | 'Partial' | 'Pending' | 'Cancelled';
+}
 
 interface ReportEntryPageProps {
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
@@ -39,9 +65,7 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
   const { lang, userAccount, demoMode, settings, hasPermission, isSuperAdmin } = useAuth();
   const {
     reportEntries,
-    patients,
     staff,
-    tests,
     setPreselectedReportId,
     refreshAll,
     setDemoStore,
@@ -53,7 +77,7 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
   const defaultMonth = `${curYear}-${String(curMonth).padStart(2, '0')}`;
 
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | ReportEntryStatus>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'Pending' | 'Delivered' | 'Cancelled'>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<'ALL' | ReportCategory>('ALL');
   const [periodMode, setPeriodMode] = useState<PeriodMode>('all');
   const [dateFilter, setDateFilter] = useState(todayStr);
@@ -61,47 +85,31 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
 
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<ReportEntry | null>(null);
-  const [confirmArchiveId, setConfirmArchiveId] = useState<string | null>(null);
+  const [confirmArchiveKey, setConfirmArchiveKey] = useState<string | null>(null);
   const [printPreview, setPrintPreview] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [patientLookup, setPatientLookup] = useState('');
 
-  const [form, setForm] = useState({
-    entryId: '',
-    date: todayStr,
-    reportId: '',
-    patientId: '',
-    patientName: '',
-    patientMobile: '',
-    reportCategory: 'Lab' as ReportCategory,
-    reportType: '',
-    receivedBy: '',
-    deliveredBy: '',
-    currentStatus: 'Received' as ReportEntryStatus,
-    remarks: '',
-  });
+  // Simplified 3-field form: Date, Report ID (given ID), Report Categories (multi-select for new)
+  const [dateValue, setDateValue] = useState(todayStr);
+  const [reportIdValue, setReportIdValue] = useState('');
+  const [selectedCategories, setSelectedCategories] = useState<ReportCategory[]>(['Lab']);
 
-  const activeTests = useMemo(() => tests.filter((item) => item.status === 'Active'), [tests]);
+  // Single-item edit state
+  const [editCategory, setEditCategory] = useState<ReportCategory>('Lab');
+  const [editStatus, setEditStatus] = useState<ReportEntryStatus>('Received');
+  const [editDeliveredBy, setEditDeliveredBy] = useState('');
 
-  const patientSuggestions = useMemo(() => {
-    const q = patientLookup.trim().toLowerCase();
-    if (!q) return [];
-    return patients
-      .filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.mobile.includes(q) ||
-          p.patientId.toLowerCase().includes(q)
-      )
-      .slice(0, 5);
-  }, [patients, patientLookup]);
+  // Existing categories for the typed Report ID (prevents duplicate category under same ID)
+  const existingForTypedId = useMemo(() => {
+    if (editing || !reportIdValue.trim()) return [] as ReportEntry[];
+    const safeId = sanitizeId(reportIdValue).toLowerCase();
+    if (!safeId) return [];
+    return reportEntries.filter((r) => sanitizeId(r.reportId).toLowerCase() === safeId);
+  }, [editing, reportIdValue, reportEntries]);
 
-  const duplicateReportMatch = useMemo(() => {
-    if (editing || !form.reportId.trim()) return null;
-    const safeId = sanitizeId(form.reportId);
-    if (!safeId) return null;
-    return reportEntries.find((r) => r.reportId.toLowerCase() === safeId.toLowerCase()) || null;
-  }, [editing, form.reportId, reportEntries]);
+  const existingCategorySet = useMemo(() => {
+    return new Set<ReportCategory>(existingForTypedId.map((r) => r.reportCategory));
+  }, [existingForTypedId]);
 
   const periodFiltered = useMemo(() => {
     return reportEntries.filter((e) => {
@@ -111,65 +119,108 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
     });
   }, [reportEntries, periodMode, dateFilter, monthFilter]);
 
+  const groupedAll = useMemo<GroupedReportEntry[]>(() => {
+    const map = new Map<string, ReportEntry[]>();
+    for (const entry of periodFiltered) {
+      const key = entry.reportId.trim().toLowerCase();
+      const arr = map.get(key) || [];
+      arr.push(entry);
+      map.set(key, arr);
+    }
+
+    const groups: GroupedReportEntry[] = [];
+    map.forEach((entries, groupKey) => {
+      const sortedEntries = [...entries].sort((a, b) => a.reportCategory.localeCompare(b.reportCategory));
+      const latestDate = sortedEntries.reduce((max, e) => (e.date > max ? e.date : max), sortedEntries[0].date);
+      const pendingCount = sortedEntries.filter(
+        (e) => e.currentStatus === 'Pending' || e.currentStatus === 'Received'
+      ).length;
+      const deliveredCount = sortedEntries.filter((e) => e.currentStatus === 'Delivered').length;
+      const cancelledCount = sortedEntries.filter((e) => e.currentStatus === 'Cancelled').length;
+      const deliveredByNames = Array.from(
+        new Set(sortedEntries.map((e) => (e.deliveredBy || '').trim()).filter(Boolean))
+      );
+
+      let overallStatus: GroupedReportEntry['overallStatus'] = 'Pending';
+      if (deliveredCount > 0 && pendingCount === 0) overallStatus = 'Delivered';
+      else if (deliveredCount > 0 && pendingCount > 0) overallStatus = 'Partial';
+      else if (cancelledCount === sortedEntries.length) overallStatus = 'Cancelled';
+
+      groups.push({
+        groupKey,
+        reportId: sortedEntries[0].reportId,
+        date: latestDate,
+        entries: sortedEntries,
+        pendingCount,
+        deliveredCount,
+        cancelledCount,
+        deliveredByNames,
+        overallStatus,
+      });
+    });
+
+    return groups.sort(
+      (a, b) => b.date.localeCompare(a.date) || b.reportId.localeCompare(a.reportId, undefined, { numeric: true })
+    );
+  }, [periodFiltered]);
+
   const summary = useMemo(() => {
-    const todayCount = reportEntries.filter((e) => e.date === todayStr).length;
-    const pendingOrReceived = periodFiltered.filter(
+    const todayIds = new Set(
+      reportEntries.filter((e) => e.date === todayStr).map((e) => e.reportId.trim().toLowerCase())
+    );
+    const todayItems = reportEntries.filter((e) => e.date === todayStr).length;
+    const pendingItems = periodFiltered.filter(
       (e) => e.currentStatus === 'Pending' || e.currentStatus === 'Received'
     ).length;
-    const delivered = periodFiltered.filter((e) => e.currentStatus === 'Delivered').length;
-    const cancelled = periodFiltered.filter((e) => e.currentStatus === 'Cancelled').length;
-    const byCategory = CATEGORIES.map((cat) => ({
-      category: cat,
-      count: periodFiltered.filter((e) => e.reportCategory === cat).length,
-    }));
+    const deliveredItems = periodFiltered.filter((e) => e.currentStatus === 'Delivered').length;
     return {
-      todayCount,
-      periodTotal: periodFiltered.length,
-      pendingOrReceived,
-      delivered,
-      cancelled,
-      byCategory,
+      todayIdsCount: todayIds.size,
+      todayItems,
+      periodTotalIds: groupedAll.length,
+      periodTotalItems: periodFiltered.length,
+      pendingItems,
+      deliveredItems,
     };
-  }, [reportEntries, periodFiltered, todayStr]);
+  }, [reportEntries, periodFiltered, groupedAll.length, todayStr]);
 
-  const filtered = useMemo(() => {
+  const filteredGroups = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return periodFiltered
-      .filter((e) => {
-        if (statusFilter !== 'ALL' && e.currentStatus !== statusFilter) return false;
-        if (categoryFilter !== 'ALL' && e.reportCategory !== categoryFilter) return false;
-        if (!q) return true;
-        return (
-          e.reportId.toLowerCase().includes(q) ||
-          e.entryId.toLowerCase().includes(q) ||
-          e.patientId.toLowerCase().includes(q) ||
-          e.patientName.toLowerCase().includes(q) ||
-          e.patientMobile.includes(q) ||
-          e.reportType.toLowerCase().includes(q) ||
-          e.receivedBy.toLowerCase().includes(q) ||
-          (e.deliveredBy || '').toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => b.date.localeCompare(a.date) || b.reportId.localeCompare(a.reportId));
-  }, [periodFiltered, searchTerm, statusFilter, categoryFilter]);
-
-  const openNew = () => {
-    setEditing(null);
-    setPatientLookup('');
-    setForm({
-      entryId: generateRecordId('ENT'),
-      date: getDhakaDateString(),
-      reportId: `RPT-${Date.now().toString().slice(-6)}`,
-      patientId: '',
-      patientName: '',
-      patientMobile: '',
-      reportCategory: 'Lab',
-      reportType: '',
-      receivedBy: userAccount?.fullName || '',
-      deliveredBy: '',
-      currentStatus: 'Pending',
-      remarks: '',
+    return groupedAll.filter((g) => {
+      if (statusFilter === 'Pending' && g.pendingCount === 0) return false;
+      if (statusFilter === 'Delivered' && g.deliveredCount === 0) return false;
+      if (statusFilter === 'Cancelled' && g.cancelledCount === 0) return false;
+      if (categoryFilter !== 'ALL' && !g.entries.some((e) => e.reportCategory === categoryFilter)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        g.reportId.toLowerCase().includes(q) ||
+        g.entries.some(
+          (e) =>
+            e.reportCategory.toLowerCase().includes(q) ||
+            getReportCategoryLabel(e.reportCategory, 'bn').toLowerCase().includes(q) ||
+            (e.deliveredBy || '').toLowerCase().includes(q) ||
+            (e.receivedBy || '').toLowerCase().includes(q)
+        )
+      );
     });
+  }, [groupedAll, searchTerm, statusFilter, categoryFilter]);
+
+  const openNew = (prefillReportId = '', prefillDate = '') => {
+    setEditing(null);
+    setDateValue(prefillDate || getDhakaDateString());
+    setReportIdValue(prefillReportId);
+    if (prefillReportId) {
+      const taken = new Set(
+        reportEntries
+          .filter((r) => sanitizeId(r.reportId).toLowerCase() === sanitizeId(prefillReportId).toLowerCase())
+          .map((r) => r.reportCategory)
+      );
+      const firstOpen = CATEGORIES.find((c) => !taken.has(c));
+      setSelectedCategories(firstOpen ? [firstOpen] : []);
+    } else {
+      setSelectedCategories([]);
+    }
     setShowForm(true);
   };
 
@@ -184,210 +235,223 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
       return;
     }
     setEditing(entry);
-    setForm({
-      entryId: entry.entryId,
-      date: entry.date,
-      reportId: entry.reportId,
-      patientId: entry.patientId,
-      patientName: entry.patientName,
-      patientMobile: entry.patientMobile,
-      reportCategory: entry.reportCategory,
-      reportType: entry.reportType,
-      receivedBy: entry.receivedBy,
-      deliveredBy: entry.deliveredBy,
-      currentStatus: entry.currentStatus,
-      remarks: entry.remarks,
-    });
+    setDateValue(entry.date);
+    setReportIdValue(entry.reportId);
+    setEditCategory(entry.reportCategory);
+    setEditStatus(entry.currentStatus);
+    setEditDeliveredBy(entry.deliveredBy || '');
     setShowForm(true);
+  };
+
+  const toggleCategory = (cat: ReportCategory) => {
+    if (existingCategorySet.has(cat)) return;
+    setSelectedCategories((prev) =>
+      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+    );
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const safeReportId = sanitizeId(form.reportId);
+    const safeReportId = sanitizeId(reportIdValue);
 
-    if (
-      safeReportId.length < 2 ||
-      form.patientName.trim().length < 2 ||
-      !form.patientMobile.trim() ||
-      !form.reportType.trim() ||
-      !form.receivedBy.trim()
-    ) {
+    if (!dateValue) {
+      onToast('error', lang === 'bn' ? 'তারিখ নির্বাচন করুন।' : 'Please select a date.');
+      return;
+    }
+    if (!safeReportId) {
       onToast(
         'error',
-        form.patientName.trim().length < 2 && form.patientName.trim().length > 0
-          ? lang === 'bn'
-            ? 'রোগীর নাম কমপক্ষে ২ অক্ষরের হতে হবে'
-            : 'Patient name must be at least 2 characters'
-          : t.common.requiredField
+        lang === 'bn' ? 'রিপোর্ট আইডি (প্রদত্ত আইডি) লিখুন।' : 'Please enter the Report ID.'
       );
       return;
     }
-    if (!isValidBdPhone(form.patientMobile)) {
-      onToast('error', t.common.invalidPhone);
+
+    if (editing) {
+      setSaving(true);
+      try {
+        const docKey = getReportDocKey(editing);
+        const nextType = getReportCategoryLabel(editCategory, 'bn');
+        if (demoMode) {
+          setDemoStore((prev) => ({
+            ...prev,
+            reportEntries: prev.reportEntries.map((r) =>
+              getReportDocKey(r) === docKey
+                ? {
+                    ...r,
+                    date: dateValue,
+                    reportCategory: editCategory,
+                    reportType: nextType,
+                    currentStatus: editStatus,
+                    deliveredBy: isSuperAdmin ? editDeliveredBy.trim() : r.deliveredBy,
+                  }
+                : r
+            ),
+            reportDeliveries: prev.reportDeliveries.map((d) =>
+              getReportDocKey(d) === docKey && (d.deliveryStatus !== 'Delivered' || isSuperAdmin)
+                ? {
+                    ...d,
+                    reportCategory: editCategory,
+                    reportType: nextType,
+                    deliveryStatus:
+                      isSuperAdmin && editStatus === 'Delivered'
+                        ? 'Delivered'
+                        : editStatus === 'Cancelled'
+                        ? 'Cancelled'
+                        : 'Pending',
+                    ...(isSuperAdmin ? { deliveredBy: editDeliveredBy.trim() } : {}),
+                  }
+                : d
+            ),
+          }));
+        } else {
+          await upsertReportEntrySynced(
+            { uid: userAccount!.uid, username: userAccount!.fullName },
+            {
+              entryId: editing.entryId,
+              date: dateValue,
+              reportId: editing.reportId,
+              patientId: editing.patientId || 'WALKIN',
+              patientName: editing.patientName || '-',
+              patientMobile: editing.patientMobile || '',
+              reportCategory: editCategory,
+              reportType: nextType,
+              receivedBy: editing.receivedBy || userAccount?.fullName || 'Staff',
+              deliveredBy: isSuperAdmin ? editDeliveredBy.trim() : editing.deliveredBy || '',
+              currentStatus: editStatus,
+              remarks: editing.remarks || '',
+            },
+            true,
+            editing,
+            isSuperAdmin,
+            docKey
+          );
+          await refreshAll();
+        }
+        onToast('success', t.common.updatedSuccess);
+        setShowForm(false);
+        setEditing(null);
+      } catch (err) {
+        onToast('error', (err as Error).message || t.common.errorOccurred);
+      } finally {
+        setSaving(false);
+      }
       return;
     }
-    if (duplicateReportMatch) {
+
+    const categoriesToAdd = selectedCategories.filter((c) => !existingCategorySet.has(c));
+    if (categoriesToAdd.length === 0) {
       onToast(
         'error',
         lang === 'bn'
-          ? `রিপোর্ট আইডি ${duplicateReportMatch.reportId} ইতোমধ্যে নিবন্ধিত আছে। অনুগ্রহ করে ভিন্ন আইডি দিন।`
-          : `Duplicate Report ID "${duplicateReportMatch.reportId}" already exists.`
+          ? 'কমপক্ষে একটি নতুন রিপোর্ট ক্যাটাগরি নির্বাচন করুন।'
+          : 'Please select at least one report category.'
       );
       return;
     }
 
     setSaving(true);
     try {
-      let patientId = form.patientId;
-      if (!patientId) {
-        const matched = patients.find(
-          (p) =>
-            p.mobile.trim() === form.patientMobile.trim() &&
-            p.name.trim().toLowerCase() === form.patientName.trim().toLowerCase()
-        );
-        if (matched) {
-          patientId = matched.patientId;
-        } else {
-          patientId = generateRecordId('LB-P');
-          if (demoMode) {
-            setDemoStore((prev) => ({
-              ...prev,
-              patients: [
-                {
-                  patientId,
-                  name: form.patientName.trim(),
-                  age: '30',
-                  gender: 'Other',
-                  mobile: form.patientMobile.trim(),
-                  address: '',
-                  registrationDate: form.date,
-                  isDeleted: false,
-                  createdBy: 'demo',
-                  updatedBy: 'demo',
-                },
-                ...prev.patients,
-              ],
-            }));
-          } else {
-            await savePatient(
-              { uid: userAccount!.uid, username: userAccount!.fullName },
-              {
-                patientId,
-                name: form.patientName.trim(),
-                age: '30',
-                gender: 'Other',
-                mobile: form.patientMobile.trim(),
-                address: '',
-                registrationDate: form.date,
-              },
-              false
-            );
-          }
-        }
-      }
-
+      const receivedBy = userAccount?.fullName || 'Staff';
       if (demoMode) {
-        if (!editing && reportEntries.some((r) => r.reportId === safeReportId)) {
-          throw new Error(`DUPLICATE_REPORT_ID: Report ID "${safeReportId}" already exists.`);
-        }
-        const rec: ReportEntry = {
-          docId: safeReportId,
-          entryId: form.entryId,
-          date: form.date,
-          reportId: safeReportId,
-          patientId,
-          patientName: form.patientName.trim(),
-          patientMobile: form.patientMobile.trim(),
-          reportCategory: form.reportCategory,
-          reportType: form.reportType.trim(),
-          receivedBy: form.receivedBy.trim(),
-          deliveredBy: form.deliveredBy.trim(),
-          currentStatus: form.currentStatus,
-          remarks: form.remarks.trim(),
-          isDeleted: false,
-          createdBy: 'demo',
-          updatedBy: 'demo',
-        };
+        const newEntries: ReportEntry[] = [];
+        const newDeliveries: typeof reportEntries = [];
         setDemoStore((prev) => {
-          const existsDelivery = prev.reportDeliveries.some((d) => d.reportId === safeReportId);
+          const addedEntries: ReportEntry[] = [];
+          const addedDeliveries = [];
+          for (const cat of categoriesToAdd) {
+            const docId = sanitizeId(`${safeReportId}__${sanitizeId(cat)}`);
+            if (prev.reportEntries.some((r) => getReportDocKey(r) === docId)) continue;
+            const catLabel = getReportCategoryLabel(cat, 'bn');
+            addedEntries.push({
+              docId,
+              entryId: generateRecordId('ENT'),
+              date: dateValue,
+              reportId: safeReportId,
+              patientId: 'WALKIN',
+              patientName: '-',
+              patientMobile: '',
+              reportCategory: cat,
+              reportType: catLabel,
+              receivedBy,
+              deliveredBy: '',
+              currentStatus: 'Received',
+              remarks: '',
+              isDeleted: false,
+              createdBy: 'demo',
+              updatedBy: 'demo',
+            });
+            addedDeliveries.push({
+              docId,
+              deliveryId: generateRecordId('DEL'),
+              deliveryDate: '',
+              deliveryTime: '',
+              reportId: safeReportId,
+              patientId: 'WALKIN',
+              patientName: '-',
+              patientMobile: '',
+              reportCategory: cat,
+              reportType: catLabel,
+              receivedBy,
+              deliveredBy: '',
+              deliveryMethod: 'Direct Counter Delivery' as const,
+              whatsappRecipient: '',
+              whatsappConfirmationStatus: 'Not Applicable' as const,
+              deliveryStatus: 'Pending' as const,
+              notes: '',
+              isDeleted: false,
+              createdBy: 'demo',
+              updatedBy: 'demo',
+            });
+          }
+          newEntries.push(...addedEntries);
+          void newDeliveries;
           return {
             ...prev,
-            reportEntries: editing
-              ? prev.reportEntries.map((r) => (r.reportId === safeReportId ? rec : r))
-              : [rec, ...prev.reportEntries],
-            reportDeliveries: existsDelivery
-              ? prev.reportDeliveries.map((d) =>
-                  d.reportId === safeReportId && (d.deliveryStatus !== 'Delivered' || isSuperAdmin)
-                    ? {
-                        ...d,
-                        ...(isSuperAdmin
-                          ? { patientName: rec.patientName, patientMobile: rec.patientMobile }
-                          : {}),
-                        reportCategory: rec.reportCategory,
-                        reportType: rec.reportType,
-                        receivedBy: rec.receivedBy,
-                        deliveryStatus:
-                          isSuperAdmin && rec.currentStatus === 'Delivered'
-                            ? d.deliveryStatus
-                            : rec.currentStatus === 'Cancelled'
-                            ? 'Cancelled'
-                            : 'Pending',
-                        notes: rec.remarks,
-                      }
-                    : d
-                )
-              : [
-                  {
-                    docId: safeReportId,
-                    deliveryId: generateRecordId('DEL'),
-                    deliveryDate: '',
-                    deliveryTime: '',
-                    reportId: safeReportId,
-                    patientId,
-                    patientName: rec.patientName,
-                    patientMobile: rec.patientMobile,
-                    reportCategory: rec.reportCategory,
-                    reportType: rec.reportType,
-                    receivedBy: rec.receivedBy,
-                    deliveredBy: '',
-                    deliveryMethod: 'Direct Counter Delivery',
-                    whatsappRecipient: rec.patientMobile,
-                    whatsappConfirmationStatus: 'Not Applicable',
-                    deliveryStatus: rec.currentStatus === 'Cancelled' ? 'Cancelled' : 'Pending',
-                    notes: rec.remarks,
-                    isDeleted: false,
-                    createdBy: 'demo',
-                    updatedBy: 'demo',
-                  },
-                  ...prev.reportDeliveries,
-                ],
+            reportEntries: [...addedEntries, ...prev.reportEntries],
+            reportDeliveries: [...addedDeliveries, ...prev.reportDeliveries],
           };
         });
+        onToast(
+          'success',
+          lang === 'bn'
+            ? `আইডি ${safeReportId}-এ ${categoriesToAdd.length}টি রিপোর্ট যুক্ত হয়েছে।`
+            : `Added ${categoriesToAdd.length} report(s) under ID ${safeReportId}.`
+        );
       } else {
-        await upsertReportEntrySynced(
+        const res = await createMultiCategoryReportEntriesSafe(
           { uid: userAccount!.uid, username: userAccount!.fullName },
           {
-            entryId: form.entryId,
-            date: form.date,
+            date: dateValue,
             reportId: safeReportId,
-            patientId,
-            patientName: form.patientName.trim(),
-            patientMobile: form.patientMobile.trim(),
-            reportCategory: form.reportCategory,
-            reportType: form.reportType.trim(),
-            receivedBy: form.receivedBy.trim(),
-            deliveredBy: form.deliveredBy.trim(),
-            currentStatus: form.currentStatus,
-            remarks: form.remarks.trim(),
-          },
-          Boolean(editing),
-          editing,
-          isSuperAdmin
+            categories: categoriesToAdd,
+            receivedBy,
+          }
         );
         await refreshAll();
+        if (res.created.length > 0) {
+          const skipNote =
+            res.skipped.length > 0
+              ? lang === 'bn'
+                ? ` (${res.skipped.length}টি আগেই ছিল)`
+                : ` (${res.skipped.length} already existed)`
+              : '';
+          onToast(
+            'success',
+            lang === 'bn'
+              ? `আইডি ${safeReportId}-এ ${res.created.length}টি রিপোর্ট যুক্ত হয়েছে${skipNote}।`
+              : `Added ${res.created.length} report(s) under ID ${safeReportId}${skipNote}.`
+          );
+        } else {
+          onToast(
+            'info',
+            lang === 'bn'
+              ? 'নির্বাচিত সব ক্যাটাগরি আগেই এই আইডিতে যুক্ত আছে।'
+              : 'Selected categories already exist under this Report ID.'
+          );
+        }
       }
-
-      onToast('success', editing ? t.common.updatedSuccess : t.common.savedSuccess);
+      setReportIdValue('');
+      setSelectedCategories([]);
       setShowForm(false);
     } catch (err) {
       onToast('error', (err as Error).message || t.common.errorOccurred);
@@ -397,12 +461,13 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
   };
 
   const handleArchive = async (item: ReportEntry) => {
+    const docKey = getReportDocKey(item);
     try {
       if (demoMode) {
         setDemoStore((prev) => ({
           ...prev,
-          reportEntries: prev.reportEntries.filter((r) => r.reportId !== item.reportId),
-          reportDeliveries: prev.reportDeliveries.filter((d) => d.reportId !== item.reportId),
+          reportEntries: prev.reportEntries.filter((r) => getReportDocKey(r) !== docKey),
+          reportDeliveries: prev.reportDeliveries.filter((d) => getReportDocKey(d) !== docKey),
         }));
       } else {
         await softArchiveReportPair(
@@ -414,7 +479,7 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
         );
         await refreshAll();
       }
-      setConfirmArchiveId(null);
+      setConfirmArchiveKey(null);
       onToast('success', t.common.archivedSuccess);
     } catch (err) {
       onToast('error', (err as Error).message || t.common.errorOccurred);
@@ -433,20 +498,31 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
     exportToExcel(
       `report-entries-${periodLabel}`,
       'Report Entries',
-      filtered,
+      filteredGroups,
       [
-        { header: 'Report ID', value: (r) => r.reportId },
-        { header: 'Entry ID', value: (r) => r.entryId },
-        { header: 'Date', value: (r) => formatDisplayDate(r.date) },
-        { header: 'Patient ID', value: (r) => r.patientId },
-        { header: 'Patient Name', value: (r) => r.patientName },
-        { header: 'Mobile', value: (r) => r.patientMobile },
-        { header: 'Category', value: (r) => r.reportCategory },
-        { header: 'Report Type', value: (r) => r.reportType },
-        { header: 'Received By', value: (r) => r.receivedBy },
-        { header: 'Delivered By', value: (r) => r.deliveredBy || '-' },
-        { header: 'Status', value: (r) => r.currentStatus },
-        { header: 'Remarks', value: (r) => r.remarks || '' },
+        { header: 'Date', value: (g) => formatDisplayDate(g.date) },
+        { header: 'Report ID', value: (g) => g.reportId },
+        {
+          header: 'Reports Received',
+          value: (g) => g.entries.map((e) => getReportCategoryLabel(e.reportCategory, lang)).join(', '),
+        },
+        {
+          header: 'Delivered Reports',
+          value: (g) =>
+            g.entries
+              .filter((e) => e.currentStatus === 'Delivered')
+              .map((e) => getReportCategoryLabel(e.reportCategory, lang))
+              .join(', ') || '-',
+        },
+        {
+          header: 'Pending Reports',
+          value: (g) =>
+            g.entries
+              .filter((e) => e.currentStatus === 'Pending' || e.currentStatus === 'Received')
+              .map((e) => getReportCategoryLabel(e.reportCategory, lang))
+              .join(', ') || '-',
+        },
+        { header: 'Delivered By', value: (g) => g.deliveredByNames.join(', ') || '-' },
       ]
     );
   };
@@ -462,23 +538,41 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
 
   return (
     <div className="space-y-5">
-      {/* Daily / Monthly Summary KPI Strip */}
+      {/* Compact Summary KPI Strip */}
       <div className="no-print grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-xs text-slate-500">{lang === 'bn' ? 'আজকের রিপোর্ট এন্ট্রি' : "Today's Entries"}</p>
-          <p className="text-xl font-bold tabular-nums text-[#F26722] mt-1">{summary.todayCount}</p>
+          <p className="text-xs text-slate-500">
+            {lang === 'bn' ? 'আজকের রিপোর্ট আইডি' : "Today's Report IDs"}
+          </p>
+          <p className="text-xl font-bold tabular-nums text-[#F26722] mt-1">
+            {summary.todayIdsCount}
+            <span className="text-xs font-normal text-slate-500 ml-1.5">
+              ({summary.todayItems} {lang === 'bn' ? 'টি রিপোর্ট' : 'items'})
+            </span>
+          </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-xs text-slate-500">{lang === 'bn' ? 'নির্বাচিত সময়কালে মোট' : 'Total in Period'}</p>
-          <p className="text-xl font-bold tabular-nums text-slate-900 mt-1">{summary.periodTotal}</p>
+          <p className="text-xs text-slate-500">
+            {lang === 'bn' ? 'নির্বাচিত সময়ে মোট আইডি' : 'Total IDs in Period'}
+          </p>
+          <p className="text-xl font-bold tabular-nums text-slate-900 mt-1">
+            {summary.periodTotalIds}
+            <span className="text-xs font-normal text-slate-500 ml-1.5">
+              ({summary.periodTotalItems} {lang === 'bn' ? 'টি রিপোর্ট' : 'items'})
+            </span>
+          </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-xs text-slate-500">{lang === 'bn' ? 'ডেলিভারি অপেক্ষমাণ / প্রাপ্ত' : 'Pending / Received'}</p>
-          <p className="text-xl font-bold tabular-nums text-amber-700 mt-1">{summary.pendingOrReceived}</p>
+          <p className="text-xs text-slate-500">
+            {lang === 'bn' ? 'ডেলিভারি বাকি রিপোর্ট' : 'Pending Reports'}
+          </p>
+          <p className="text-xl font-bold tabular-nums text-amber-700 mt-1">{summary.pendingItems}</p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-xs text-slate-500">{lang === 'bn' ? 'ডেলিভারি সম্পন্ন' : 'Delivered'}</p>
-          <p className="text-xl font-bold tabular-nums text-[#047857] mt-1">{summary.delivered}</p>
+          <p className="text-xs text-slate-500">
+            {lang === 'bn' ? 'ডেলিভারি সম্পন্ন রিপোর্ট' : 'Delivered Reports'}
+          </p>
+          <p className="text-xl font-bold tabular-nums text-[#047857] mt-1">{summary.deliveredItems}</p>
         </div>
       </div>
 
@@ -487,7 +581,7 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-              {(['ALL', 'Received', 'Pending', 'Delivered', 'Cancelled'] as const).map((s) => (
+              {(['ALL', 'Pending', 'Delivered', 'Cancelled'] as const).map((s) => (
                 <button
                   key={s}
                   type="button"
@@ -496,7 +590,13 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
                     statusFilter === s ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {s === 'ALL' ? t.common.all : t.statuses[s]}
+                  {s === 'ALL'
+                    ? t.common.all
+                    : s === 'Pending'
+                    ? lang === 'bn'
+                      ? 'ডেলিভারি বাকি'
+                      : 'Pending'
+                    : t.statuses[s]}
                 </button>
               ))}
             </div>
@@ -563,8 +663,8 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
             </button>
             <button
               type="button"
-              onClick={openNew}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-[#F26722] hover:bg-[#F26722] text-white text-xs font-medium rounded-lg"
+              onClick={() => openNew()}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-[#F26722] hover:bg-[#D95616] text-white text-xs font-semibold rounded-lg"
             >
               <Plus className="w-4 h-4" />
               {lang === 'bn' ? 'নতুন রিপোর্ট এন্ট্রি' : 'New Report Entry'}
@@ -581,8 +681,8 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder={
                 lang === 'bn'
-                  ? 'রিপোর্ট আইডি, রোগী, মোবাইল, টেস্ট বা কর্মী...'
-                  : 'Search Report ID, patient, mobile, test, or staff...'
+                  ? 'রিপোর্ট আইডি, ক্যাটাগরি বা ডেলিভারিকারীর নাম...'
+                  : 'Search Report ID, category, or delivered by...'
               }
               className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg"
             />
@@ -595,262 +695,230 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
           >
             <option value="ALL">{lang === 'bn' ? 'সকল ক্যাটাগরি' : 'All Categories'}</option>
             {CATEGORIES.map((c) => (
-              <option key={c} value={c}>{getReportCategoryLabel(c, lang)}</option>
+              <option key={c} value={c}>
+                {getReportCategoryLabel(c, lang)}
+              </option>
             ))}
           </select>
         </div>
       </div>
 
+      {/* Simplified 3-field Report Entry Form */}
       {showForm && (
-        <form onSubmit={handleSubmit} className="no-print bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <form
+          onSubmit={handleSubmit}
+          className="no-print bg-white border border-[#F26722]/40 rounded-xl p-5 space-y-4 shadow-sm"
+        >
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-            <h3 className="text-sm font-bold text-slate-900">
-              {editing
-                ? lang === 'bn'
-                  ? 'রিপোর্ট এন্ট্রি আপডেট (ডেলিভারি কাউন্টারে সিঙ্ককৃত)'
-                  : 'Update Report Entry (Synced with Delivery)'
-                : lang === 'bn'
-                ? 'নতুন রিপোর্ট এন্ট্রি রেজিস্টার'
-                : 'New Report Entry'}
-            </h3>
-            <span className="text-xs font-mono text-slate-500">{form.entryId}</span>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                {editing
+                  ? lang === 'bn'
+                    ? 'রিপোর্ট এন্ট্রি সম্পাদনা'
+                    : 'Edit Report Entry'
+                  : lang === 'bn'
+                  ? 'দ্রুত রিপোর্ট এন্ট্রি (তারিখ, আইডি ও ক্যাটাগরি)'
+                  : 'Quick Report Entry (Date, ID & Categories)'}
+              </h3>
+              {!editing && (
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {lang === 'bn'
+                    ? 'একই রিপোর্ট আইডির অধীনে একাধিক ক্যাটাগরি (যেমন: ল্যাব, এক্সরে, ইসিজি, আল্ট্রাসনো) একসাথে সিলেক্ট করুন।'
+                    : 'Select one or multiple categories under the same Report ID.'}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowForm(false);
+                setEditing(null);
+              }}
+              className="text-xs text-slate-500 hover:text-slate-800"
+            >
+              {t.common.cancel}
+            </button>
           </div>
 
-          {duplicateReportMatch && (
-            <div className="p-3 rounded-lg bg-[#FFF0E6] border border-[#9A3406]/35 text-xs text-[#5C1F05] flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#F26722]" />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {lang === 'bn' ? 'তারিখ *' : 'Date *'}
+              </label>
+              <input
+                type="date"
+                value={dateValue}
+                onChange={(e) => setDateValue(e.target.value)}
+                disabled={Boolean(editing) && !isSuperAdmin}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums disabled:bg-slate-100"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {lang === 'bn' ? 'রিপোর্ট আইডি (প্রদত্ত আইডি) *' : 'Report ID (Given ID) *'}
+              </label>
+              <input
+                type="text"
+                value={reportIdValue}
+                onChange={(e) => setReportIdValue(e.target.value)}
+                disabled={Boolean(editing)}
+                placeholder={lang === 'bn' ? 'যেমন: 1025 বা LB-204' : 'e.g. 1025 or LB-204'}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono font-semibold disabled:bg-slate-100"
+                autoFocus={!editing}
+                required
+              />
+            </div>
+          </div>
+
+          {!editing && existingForTypedId.length > 0 && (
+            <div className="p-3 rounded-lg bg-[#FFF8EB] border border-[#F7941D]/40 text-xs text-[#7A2B06] flex items-start gap-2">
+              <Info className="w-4 h-4 shrink-0 mt-0.5 text-[#D97706]" />
               <div>
                 <p className="font-semibold">
                   {lang === 'bn'
-                    ? `সতর্কতা: রিপোর্ট আইডি "${duplicateReportMatch.reportId}" ইতোমধ্যে নিবন্ধিত আছে!`
-                    : `Duplicate Report ID Blocked: "${duplicateReportMatch.reportId}" already exists!`}
+                    ? `আইডি "${sanitizeId(reportIdValue)}" ইতোমধ্যে রয়েছে — নিচে আগে যুক্ত ক্যাটাগরিগুলো দেখানো হলো:`
+                    : `ID "${sanitizeId(reportIdValue)}" already has:`}
                 </p>
-                <p className="text-[#F26722] mt-0.5">
-                  {duplicateReportMatch.patientName} ({duplicateReportMatch.reportCategory}:{' '}
-                  {duplicateReportMatch.reportType}) · {t.statuses[duplicateReportMatch.currentStatus]}
+                <p className="mt-0.5">
+                  {existingForTypedId
+                    .map((r) => `${getReportCategoryLabel(r.reportCategory, lang)} (${t.statuses[r.currentStatus]})`)
+                    .join(', ')}
+                  {' · '}
+                  {lang === 'bn' ? 'আপনি চাইলে নতুন ক্যাটাগরি যুক্ত করতে পারেন।' : 'You can add more categories below.'}
                 </p>
               </div>
             </div>
           )}
 
-          {!editing && (
-            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'বিদ্যমান রোগী লিঙ্ক করুন' : 'Link Existing Patient'}
-              </label>
-              <input
-                type="text"
-                value={patientLookup}
-                onChange={(e) => setPatientLookup(e.target.value)}
-                placeholder={lang === 'bn' ? 'রোগীর নাম, মোবাইল বা আইডি লিখুন...' : 'Search patient by name, mobile, or ID...'}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
-              />
-              {patientSuggestions.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-2">
-                  {patientSuggestions.map((p) => (
-                    <button
-                      key={p.patientId}
-                      type="button"
-                      onClick={() => {
-                        setForm((prev) => ({
-                          ...prev,
-                          patientId: p.patientId,
-                          patientName: p.name,
-                          patientMobile: p.mobile,
-                        }));
-                        setPatientLookup('');
-                      }}
-                      className="px-3 py-1.5 text-xs bg-white border border-[#F26722]/50 text-[#F26722] rounded-lg hover:bg-[#FFF0E6]"
-                    >
-                      {p.name} · {p.mobile} ({p.patientId})
-                    </button>
+          {editing ? (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {lang === 'bn' ? 'রিপোর্ট ক্যাটাগরি *' : 'Report Category *'}
+                </label>
+                <select
+                  value={editCategory}
+                  onChange={(e) => setEditCategory(e.target.value as ReportCategory)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                >
+                  {CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {getReportCategoryLabel(c, lang)}
+                    </option>
                   ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  {t.common.status}
+                </label>
+                <select
+                  value={editStatus}
+                  onChange={(e) => setEditStatus(e.target.value as ReportEntryStatus)}
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="Received">{t.statuses.Received}</option>
+                  <option value="Pending">{t.statuses.Pending}</option>
+                  {isSuperAdmin && <option value="Delivered">{t.statuses.Delivered}</option>}
+                  <option value="Cancelled">{t.statuses.Cancelled}</option>
+                </select>
+              </div>
+              {isSuperAdmin && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {lang === 'bn' ? 'ডেলিভারিকারী' : 'Delivered By'}
+                  </label>
+                  <input
+                    type="text"
+                    list="entry-edit-staff-list"
+                    value={editDeliveredBy}
+                    onChange={(e) => setEditDeliveredBy(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                  <datalist id="entry-edit-staff-list">
+                    {staff.map((s) => (
+                      <option key={s.staffId} value={s.name} />
+                    ))}
+                  </datalist>
                 </div>
               )}
-              {form.patientId && (
-                <p className="mt-1.5 text-xs text-[#047857] font-medium">
-                  {lang === 'bn' ? 'লিঙ্কড রোগী আইডি:' : 'Linked Patient ID:'} {form.patientId}{' '}
-                  <button
-                    type="button"
-                    onClick={() => setForm((prev) => ({ ...prev, patientId: '' }))}
-                    className="underline text-slate-600 ml-2"
-                  >
-                    {lang === 'bn' ? 'সরান' : 'Clear'}
-                  </button>
-                </p>
-              )}
+            </div>
+          ) : (
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  {lang === 'bn'
+                    ? 'রিপোর্ট ক্যাটাগরি নির্বাচন করুন (একাধিক সিলেক্ট করা যাবে) *'
+                    : 'Select Report Categories (Multi-select) *'}
+                </label>
+                <span className="text-xs font-semibold text-[#F26722]">
+                  {lang === 'bn'
+                    ? `নির্বাচিত: ${selectedCategories.length} টি`
+                    : `Selected: ${selectedCategories.length}`}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
+                {CATEGORIES.map((cat) => {
+                  const alreadyAdded = existingCategorySet.has(cat);
+                  const isSelected = selectedCategories.includes(cat);
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      disabled={alreadyAdded}
+                      onClick={() => toggleCategory(cat)}
+                      className={`flex items-center justify-between gap-1.5 px-3 py-2.5 rounded-lg border text-xs font-semibold transition-all text-left ${
+                        alreadyAdded
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-700 cursor-not-allowed opacity-80'
+                          : isSelected
+                          ? 'bg-[#FFF0E6] border-[#F26722] text-[#9A3406] ring-1 ring-[#F26722]/40'
+                          : 'bg-white border-slate-200 text-slate-700 hover:border-[#F26722]/50 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span>{getReportCategoryLabel(cat, lang)}</span>
+                      {alreadyAdded ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                      ) : isSelected ? (
+                        <Check className="w-3.5 h-3.5 shrink-0 text-[#F26722]" />
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">{t.common.date} *</label>
-              <input
-                type="date"
-                value={form.date}
-                onChange={(e) => setForm({ ...form, date: e.target.value })}
-                disabled={Boolean(editing) && !isSuperAdmin}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums disabled:bg-slate-100"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'রিপোর্ট আইডি *' : 'Report ID *'}
-              </label>
-              <input
-                type="text"
-                value={form.reportId}
-                onChange={(e) => setForm({ ...form, reportId: e.target.value })}
-                disabled={Boolean(editing)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono disabled:bg-slate-100"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'রিপোর্ট ক্যাটাগরি *' : 'Report Category *'}
-              </label>
-              <select
-                value={form.reportCategory}
-                onChange={(e) => setForm({ ...form, reportCategory: e.target.value as ReportCategory })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-              >
-                {CATEGORIES.map((c) => (
-                  <option key={c} value={c}>{getReportCategoryLabel(c, lang)}</option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'রিপোর্টের ধরন / টেস্টের নাম *' : 'Report Type / Test *'}
-              </label>
-              <input
-                type="text"
-                list="report-tests-list"
-                value={form.reportType}
-                onChange={(e) => setForm({ ...form, reportType: e.target.value })}
-                placeholder="CBC, USG Whole Abdomen..."
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                required
-              />
-              <datalist id="report-tests-list">
-                {activeTests.map((tst) => (
-                  <option key={tst.testId} value={tst.testName} />
-                ))}
-              </datalist>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'রোগীর নাম *' : 'Patient Name *'}
-              </label>
-              <input
-                type="text"
-                value={form.patientName}
-                onChange={(e) => setForm({ ...form, patientName: e.target.value })}
-                disabled={Boolean(editing) && !isSuperAdmin}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-100"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'রোগীর মোবাইল *' : 'Patient Mobile *'}
-              </label>
-              <input
-                type="text"
-                value={form.patientMobile}
-                onChange={(e) => setForm({ ...form, patientMobile: e.target.value })}
-                disabled={Boolean(editing) && !isSuperAdmin}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums disabled:bg-slate-100"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'গ্রহণকারী (Received By) *' : 'Received By *'}
-              </label>
-              <input
-                type="text"
-                list="staff-names-list"
-                value={form.receivedBy}
-                onChange={(e) => setForm({ ...form, receivedBy: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                required
-              />
-              <datalist id="staff-names-list">
-                {staff.map((s) => (
-                  <option key={s.staffId} value={s.name} />
-                ))}
-              </datalist>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">{t.common.status}</label>
-              <select
-                value={form.currentStatus}
-                onChange={(e) => setForm({ ...form, currentStatus: e.target.value as ReportEntryStatus })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-              >
-                <option value="Received">{t.statuses.Received}</option>
-                <option value="Pending">{t.statuses.Pending}</option>
-                {isSuperAdmin && <option value="Delivered">{t.statuses.Delivered}</option>}
-                <option value="Cancelled">{t.statuses.Cancelled}</option>
-              </select>
-            </div>
-
-            {isSuperAdmin && editing && (
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  {lang === 'bn' ? 'ডেলিভারিকারী (Delivered By)' : 'Delivered By'}
-                </label>
-                <input
-                  type="text"
-                  list="staff-names-list"
-                  value={form.deliveredBy}
-                  onChange={(e) => setForm({ ...form, deliveredBy: e.target.value })}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                />
-              </div>
-            )}
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">{t.common.remarks}</label>
-              <input
-                type="text"
-                value={form.remarks}
-                onChange={(e) => setForm({ ...form, remarks: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-              />
-            </div>
-          </div>
-
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
             <button
               type="button"
-              onClick={() => setShowForm(false)}
+              onClick={() => {
+                setShowForm(false);
+                setEditing(null);
+              }}
               className="px-4 py-2 text-xs font-medium border border-slate-300 rounded-lg text-slate-700"
             >
               {t.common.cancel}
             </button>
             <button
               type="submit"
-              disabled={saving || Boolean(duplicateReportMatch)}
-              className="px-4 py-2 text-xs font-medium bg-[#F26722] hover:bg-[#F26722] disabled:bg-slate-400 text-white rounded-lg"
+              disabled={saving || (!editing && selectedCategories.length === 0)}
+              className="px-5 py-2 text-xs font-semibold bg-[#F26722] hover:bg-[#D95616] disabled:bg-slate-400 text-white rounded-lg"
             >
-              {saving ? t.common.loading : editing ? t.common.update : t.common.save}
+              {saving
+                ? t.common.loading
+                : editing
+                ? t.common.update
+                : lang === 'bn'
+                ? `${selectedCategories.length > 0 ? selectedCategories.length + 'টি ' : ''}রিপোর্ট সংরক্ষণ করুন`
+                : `Save ${selectedCategories.length || ''} Report(s)`}
             </button>
           </div>
         </form>
       )}
 
-      {/* A4 Printable Register OR Table */}
+      {/* A4 Printable Register OR Grouped Table */}
       {printPreview ? (
         <div className="space-y-3">
           <div className="no-print flex justify-end">
@@ -865,7 +933,7 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
           </div>
           <PrintReportLayout
             title={lang === 'bn' ? 'রিপোর্ট এন্ট্রি রেজিস্টার' : 'DIAGNOSTIC REPORT ENTRY REGISTER'}
-            subtitle={`${periodSubtitle} · ${lang === 'bn' ? 'মোট' : 'Total'}: ${filtered.length}`}
+            subtitle={`${periodSubtitle} · ${lang === 'bn' ? 'মোট আইডি' : 'Total IDs'}: ${filteredGroups.length}`}
             lang={lang}
             hospitalName={lang === 'bn' ? settings?.hospitalNameBn : settings?.hospitalNameEn}
             hospitalAddress={lang === 'bn' ? settings?.addressBn : settings?.addressEn}
@@ -873,33 +941,36 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
             preparedBy={userAccount?.fullName}
             statementDate={periodMode === 'daily' ? dateFilter : todayStr}
           >
-            <div className="grid grid-cols-3 gap-2 mb-4 text-xs border border-slate-300 rounded p-2">
-              <div>{lang === 'bn' ? 'মোট এন্ট্রি' : 'Total'}: <strong>{summary.periodTotal}</strong></div>
-              <div>{lang === 'bn' ? 'অপেক্ষমাণ/প্রাপ্ত' : 'Pending/Recv'}: <strong>{summary.pendingOrReceived}</strong></div>
-              <div>{lang === 'bn' ? 'ডেলিভারি সম্পন্ন' : 'Delivered'}: <strong>{summary.delivered}</strong></div>
-            </div>
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b-2 border-slate-800">
-                  <th className="py-2 px-2">Report ID</th>
-                  <th className="py-2 px-2">Date</th>
-                  <th className="py-2 px-2">Patient</th>
-                  <th className="py-2 px-2">Category & Test</th>
-                  <th className="py-2 px-2">Received By</th>
-                  <th className="py-2 px-2">Delivered By</th>
-                  <th className="py-2 px-2">Status</th>
+                  <th className="py-2 px-2">{t.common.date}</th>
+                  <th className="py-2 px-2">{lang === 'bn' ? 'রিপোর্ট আইডি' : 'Report ID'}</th>
+                  <th className="py-2 px-2">{lang === 'bn' ? 'কী কী রিপোর্ট এসেছে' : 'Reports Received'}</th>
+                  <th className="py-2 px-2">{lang === 'bn' ? 'ডেলিভারি অবস্থা' : 'Delivery Status'}</th>
+                  <th className="py-2 px-2">{lang === 'bn' ? 'কে ডেলিভারি দিল' : 'Delivered By'}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {filtered.map((item) => (
-                  <tr key={item.reportId}>
-                    <td className="py-1.5 px-2 font-mono font-semibold">{item.reportId}</td>
-                    <td className="py-1.5 px-2 tabular-nums">{formatDisplayDate(item.date)}</td>
-                    <td className="py-1.5 px-2">{item.patientName} ({item.patientMobile})</td>
-                    <td className="py-1.5 px-2">{item.reportCategory} · {item.reportType}</td>
-                    <td className="py-1.5 px-2">{item.receivedBy}</td>
-                    <td className="py-1.5 px-2">{item.deliveredBy || '-'}</td>
-                    <td className="py-1.5 px-2">{t.statuses[item.currentStatus]}</td>
+                {filteredGroups.map((group) => (
+                  <tr key={group.groupKey}>
+                    <td className="py-1.5 px-2 tabular-nums whitespace-nowrap">{formatDisplayDate(group.date)}</td>
+                    <td className="py-1.5 px-2 font-mono font-semibold">{group.reportId}</td>
+                    <td className="py-1.5 px-2">
+                      {group.entries
+                        .map(
+                          (e) =>
+                            `${getReportCategoryLabel(e.reportCategory, lang)}${
+                              e.currentStatus === 'Delivered' ? ' ✓' : ''
+                            }`
+                        )
+                        .join(', ')}
+                    </td>
+                    <td className="py-1.5 px-2">
+                      {group.deliveredCount}/{group.entries.length}{' '}
+                      {lang === 'bn' ? 'ডেলিভারি' : 'Delivered'}
+                    </td>
+                    <td className="py-1.5 px-2">{group.deliveredByNames.join(', ') || '-'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -912,108 +983,148 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
-                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'রিপোর্ট আইডি' : 'Report ID'}</th>
                   <th className="py-3 px-4 font-semibold">{t.common.date}</th>
-                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'রোগী' : 'Patient'}</th>
-                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'ক্যাটাগরি ও ধরন' : 'Category & Type'}</th>
-                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'গ্রহণকারী' : 'Received By'}</th>
-                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'ডেলিভারিকারী' : 'Delivered By'}</th>
-                  <th className="py-3 px-4 font-semibold">{t.common.status}</th>
+                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'রিপোর্ট আইডি' : 'Report ID'}</th>
+                  <th className="py-3 px-4 font-semibold">
+                    {lang === 'bn' ? 'কী কী রিপোর্ট এসেছে (ক্যাটাগরি)' : 'Categories Received'}
+                  </th>
+                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'অবস্থা' : 'Status'}</th>
+                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'কে ডেলিভারি দিল' : 'Delivered By'}</th>
                   <th className="py-3 px-4 font-semibold text-right">{t.common.actions}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filtered.map((item) => (
-                  <tr key={item.reportId} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-4 font-mono text-xs font-semibold text-[#F26722]">
-                      {item.reportId}
-                      <p className="text-[11.5px] font-normal text-slate-400">{item.entryId}</p>
+                {filteredGroups.map((group) => (
+                  <tr key={group.groupKey} className="hover:bg-slate-50/70 align-top">
+                    <td className="py-3 px-4 tabular-nums text-xs text-slate-600 whitespace-nowrap">
+                      {formatDisplayDate(group.date)}
                     </td>
-                    <td className="py-3 px-4 tabular-nums text-xs text-slate-600">{formatDisplayDate(item.date)}</td>
-                    <td className="py-3 px-4">
-                      <p className="font-semibold text-slate-900">{item.patientName}</p>
-                      <p className="text-xs text-slate-500 tabular-nums">{item.patientMobile} · {item.patientId}</p>
-                    </td>
-                    <td className="py-3 px-4">
-                      <p className="font-medium text-slate-800">{item.reportCategory}</p>
-                      <p className="text-xs text-slate-500">{item.reportType}</p>
-                    </td>
-                    <td className="py-3 px-4 text-xs text-slate-700">{item.receivedBy}</td>
-                    <td className="py-3 px-4 text-xs text-slate-700">{item.deliveredBy || '-'}</td>
-                    <td className="py-3 px-4 text-xs font-semibold">
-                      <span
-                        className={
-                          item.currentStatus === 'Delivered'
-                            ? 'text-[#047857]'
-                            : item.currentStatus === 'Cancelled'
-                            ? 'text-[#F26722]'
-                            : 'text-amber-700'
-                        }
-                      >
-                        {t.statuses[item.currentStatus]}
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <span className="font-mono text-sm font-bold text-[#F26722]">
+                        {group.reportId}
                       </span>
+                      <p className="text-[11px] text-slate-400">
+                        {group.entries.length} {lang === 'bn' ? 'টি রিপোর্ট' : 'items'}
+                      </p>
+                    </td>
+                    <td className="py-3 px-4">
+                      <div className="flex flex-wrap gap-1.5">
+                        {group.entries.map((item) => {
+                          const docKey = getReportDocKey(item);
+                          const isDeliv = item.currentStatus === 'Delivered';
+                          const isCanc = item.currentStatus === 'Cancelled';
+                          return (
+                            <div
+                              key={docKey}
+                              className={`inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-lg border text-xs font-medium ${
+                                isDeliv
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                  : isCanc
+                                  ? 'bg-slate-100 border-slate-200 text-slate-500 line-through'
+                                  : 'bg-amber-50 border-amber-200 text-amber-900'
+                              }`}
+                            >
+                              {isDeliv ? (
+                                <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                              ) : (
+                                <Clock className="w-3 h-3 text-amber-600 shrink-0" />
+                              )}
+                              <span>{getReportCategoryLabel(item.reportCategory, lang)}</span>
+                              {(!isDeliv || isSuperAdmin) && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEdit(item)}
+                                  className="p-0.5 rounded hover:bg-black/5 text-slate-500"
+                                  title={t.common.edit}
+                                >
+                                  <Edit2 className="w-3 h-3" />
+                                </button>
+                              )}
+                              {isSuperAdmin &&
+                                (confirmArchiveKey === docKey ? (
+                                  <span className="inline-flex items-center gap-1 ml-0.5 text-[10.5px] font-semibold">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleArchive(item)}
+                                      className="text-red-600 hover:underline"
+                                    >
+                                      {t.common.yes}
+                                    </button>
+                                    /
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmArchiveKey(null)}
+                                      className="text-slate-600 hover:underline"
+                                    >
+                                      {t.common.no}
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmArchiveKey(docKey)}
+                                    className="p-0.5 rounded hover:bg-black/5 text-[#9A3406]"
+                                    title={t.common.archive}
+                                  >
+                                    <Archive className="w-3 h-3" />
+                                  </button>
+                                ))}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap text-xs font-semibold">
+                      {group.overallStatus === 'Delivered' ? (
+                        <span className="text-[#047857]">
+                          {lang === 'bn' ? 'সব ডেলিভারি সম্পন্ন' : 'All Delivered'}
+                        </span>
+                      ) : group.overallStatus === 'Partial' ? (
+                        <span className="text-[#B45309]">
+                          {group.deliveredCount}/{group.entries.length}{' '}
+                          {lang === 'bn' ? 'ডেলিভারি' : 'Delivered'}
+                        </span>
+                      ) : group.overallStatus === 'Cancelled' ? (
+                        <span className="text-slate-500">{t.statuses.Cancelled}</span>
+                      ) : (
+                        <span className="text-amber-700">
+                          {lang === 'bn' ? 'ডেলিভারি বাকি' : 'Pending'}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-xs text-slate-700">
+                      {group.deliveredByNames.length > 0 ? group.deliveredByNames.join(', ') : '-'}
                     </td>
                     <td className="py-3 px-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openNew(group.reportId, group.date)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100 text-xs font-medium"
+                          title={lang === 'bn' ? 'এই আইডিতে আরও ক্যাটাগরি যোগ করুন' : 'Add category to this ID'}
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          {lang === 'bn' ? 'ক্যাটাগরি' : 'Add'}
+                        </button>
                         {onNavigate &&
                           (hasPermission('report_delivery') || isSuperAdmin) &&
-                          (item.currentStatus === 'Pending' || item.currentStatus === 'Received') && (
+                          group.pendingCount > 0 && (
                             <button
                               type="button"
-                              onClick={() => handleGoToDelivery(item.reportId)}
-                              className="p-1.5 rounded-lg border border-[#F26722]/30 text-[#F26722] hover:bg-[#FFF0E6]"
-                              title={lang === 'bn' ? 'ডেলিভারি কাউন্টারে পাঠান' : 'Open in Delivery Counter'}
+                              onClick={() => handleGoToDelivery(group.reportId)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#F26722] hover:bg-[#D95616] text-white text-xs font-medium"
                             >
                               <Send className="w-3.5 h-3.5" />
+                              {lang === 'bn' ? 'ডেলিভারি' : 'Deliver'}
                             </button>
                           )}
-                        {(item.currentStatus !== 'Delivered' || isSuperAdmin) && (
-                          <button
-                            type="button"
-                            onClick={() => openEdit(item)}
-                            className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
-                            title={t.common.edit}
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        {isSuperAdmin && (
-                          confirmArchiveId === item.reportId ? (
-                            <div className="inline-flex items-center gap-1 bg-[#FFF0E6] border border-[#9A3406]/35 rounded-lg px-2 py-0.5 text-[11.5px]">
-                              <button
-                                type="button"
-                                onClick={() => handleArchive(item)}
-                                className="text-[#F26722] font-semibold hover:underline"
-                              >
-                                {t.common.yes}
-                              </button>
-                              <span className="text-slate-400">/</span>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmArchiveId(null)}
-                                className="text-slate-600 hover:underline"
-                              >
-                                {t.common.no}
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmArchiveId(item.reportId)}
-                              className="p-1.5 rounded-lg border border-slate-200 text-[#9A3406] hover:bg-[#FFF0E6]"
-                              title={t.common.archive}
-                            >
-                              <Archive className="w-3.5 h-3.5" />
-                            </button>
-                          )
-                        )}
                       </div>
                     </td>
                   </tr>
                 ))}
-                {filtered.length === 0 && (
+                {filteredGroups.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="py-10 text-center text-sm text-slate-500">
+                    <td colSpan={6} className="py-10 text-center text-sm text-slate-500">
                       {t.common.noRecords}
                     </td>
                   </tr>

@@ -1,5 +1,5 @@
 import { FormEvent, useMemo, useState } from 'react';
-import { Plus, Search, Edit2, Power, BarChart2, FileSpreadsheet, Printer } from 'lucide-react';
+import { Plus, Search, Edit2, Power, BarChart2, FileSpreadsheet, Printer, X, CalendarPlus, CalendarOff } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useHospitalData } from '../context/HospitalDataContext';
 import { TRANSLATIONS } from '../i18n/translations';
@@ -17,7 +17,9 @@ import {
   generateRecordId,
   getDhakaDateString,
   getDhakaYearMonth,
+  getWeekdayFromDateString,
   isValidBdPhone,
+  shiftDateString,
 } from '../utils/timezone';
 import { exportToExcel } from '../utils/exportUtils';
 import { PrintReportLayout } from '../components/PrintReportLayout';
@@ -57,12 +59,17 @@ export function DoctorsPage({ onToast }: DoctorsPageProps) {
     designation: '',
     mobile: '',
     chamberDays: ['Sat', 'Sun', 'Tue', 'Thu'] as string[],
+    extraChamberDates: [] as string[],
+    unavailableDates: [] as string[],
     chamberStartTime: '16:00',
     chamberEndTime: '20:00',
     appointmentFee: '600',
     status: 'Active' as 'Active' | 'Inactive',
     notes: '',
   });
+  const [newExtraDate, setNewExtraDate] = useState('');
+  const [newOffStart, setNewOffStart] = useState('');
+  const [newOffEnd, setNewOffEnd] = useState('');
 
   const { year: curYear, month: curMonth } = getDhakaYearMonth();
   const monthPrefix = `${curYear}-${String(curMonth).padStart(2, '0')}`;
@@ -153,12 +160,17 @@ export function DoctorsPage({ onToast }: DoctorsPageProps) {
       designation: '',
       mobile: '',
       chamberDays: ['Sat', 'Sun', 'Tue', 'Thu'],
+      extraChamberDates: [],
+      unavailableDates: [],
       chamberStartTime: '16:00',
       chamberEndTime: '20:00',
       appointmentFee: '600',
       status: 'Active',
       notes: '',
     });
+    setNewExtraDate('');
+    setNewOffStart('');
+    setNewOffEnd('');
     setShowForm(true);
   };
 
@@ -174,12 +186,17 @@ export function DoctorsPage({ onToast }: DoctorsPageProps) {
       designation: docItem.designation,
       mobile: docItem.mobile,
       chamberDays: [...docItem.chamberDays],
+      extraChamberDates: [...(docItem.extraChamberDates || [])].sort(),
+      unavailableDates: [...(docItem.unavailableDates || [])].sort(),
       chamberStartTime: docItem.chamberStartTime,
       chamberEndTime: docItem.chamberEndTime,
       appointmentFee: String(docItem.appointmentFee),
       status: docItem.status,
       notes: docItem.notes,
     });
+    setNewExtraDate('');
+    setNewOffStart('');
+    setNewOffEnd('');
     setShowForm(true);
   };
 
@@ -189,6 +206,49 @@ export function DoctorsPage({ onToast }: DoctorsPageProps) {
       chamberDays: prev.chamberDays.includes(day)
         ? prev.chamberDays.filter((d) => d !== day)
         : [...prev.chamberDays, day],
+    }));
+  };
+
+  const addExtraChamberDate = () => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(newExtraDate)) return;
+    setForm((prev) => ({
+      ...prev,
+      extraChamberDates: Array.from(new Set([...prev.extraChamberDates, newExtraDate])).sort(),
+      unavailableDates: prev.unavailableDates.filter((d) => d !== newExtraDate),
+    }));
+    setNewExtraDate('');
+  };
+
+  const removeExtraChamberDate = (dateStr: string) => {
+    setForm((prev) => ({
+      ...prev,
+      extraChamberDates: prev.extraChamberDates.filter((d) => d !== dateStr),
+    }));
+  };
+
+  const addUnavailableDateRange = () => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(newOffStart)) return;
+    const endDate =
+      /^\d{4}-\d{2}-\d{2}$/.test(newOffEnd) && newOffEnd >= newOffStart ? newOffEnd : newOffStart;
+    const toAdd: string[] = [];
+    let cursor = newOffStart;
+    for (let i = 0; i < 31 && cursor <= endDate; i++) {
+      toAdd.push(cursor);
+      cursor = shiftDateString(cursor, 1);
+    }
+    setForm((prev) => ({
+      ...prev,
+      unavailableDates: Array.from(new Set([...prev.unavailableDates, ...toAdd])).sort(),
+      extraChamberDates: prev.extraChamberDates.filter((d) => !toAdd.includes(d)),
+    }));
+    setNewOffStart('');
+    setNewOffEnd('');
+  };
+
+  const removeUnavailableDate = (dateStr: string) => {
+    setForm((prev) => ({
+      ...prev,
+      unavailableDates: prev.unavailableDates.filter((d) => d !== dateStr),
     }));
   };
 
@@ -219,6 +279,8 @@ export function DoctorsPage({ onToast }: DoctorsPageProps) {
           designation: form.designation.trim(),
           mobile: form.mobile.trim(),
           chamberDays: form.chamberDays,
+          extraChamberDates: form.extraChamberDates,
+          unavailableDates: form.unavailableDates,
           chamberStartTime: form.chamberStartTime,
           chamberEndTime: form.chamberEndTime,
           appointmentFee: fee,
@@ -245,6 +307,8 @@ export function DoctorsPage({ onToast }: DoctorsPageProps) {
             designation: form.designation,
             mobile: form.mobile,
             chamberDays: form.chamberDays,
+            extraChamberDates: form.extraChamberDates,
+            unavailableDates: form.unavailableDates,
             chamberStartTime: form.chamberStartTime,
             chamberEndTime: form.chamberEndTime,
             appointmentFee: fee,
@@ -693,7 +757,7 @@ export function DoctorsPage({ onToast }: DoctorsPageProps) {
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              {lang === 'bn' ? 'চেম্বারের দিনসমূহ' : 'Chamber Days'}
+              {lang === 'bn' ? 'নিয়মিত চেম্বারের দিনসমূহ' : 'Regular Chamber Days'}
             </label>
             <div className="flex flex-wrap gap-2">
               {DAYS_LIST.map((day) => {
@@ -709,10 +773,115 @@ export function DoctorsPage({ onToast }: DoctorsPageProps) {
                         : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
                     }`}
                   >
-                    {day}
+                    {lang === 'bn' ? DAY_LABELS_BN[day] || day : day}
                   </button>
                 );
               })}
+            </div>
+          </div>
+
+          {/* Extra Chamber Dates & Unavailable Dates / Weeks */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 bg-orange-50/40 border border-orange-200/70 rounded-xl p-4">
+            <div className="space-y-2">
+              <label className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800">
+                <CalendarPlus className="w-3.5 h-3.5" />
+                {lang === 'bn'
+                  ? 'অতিরিক্ত বসার তারিখ (নির্দিষ্ট বারের বাইরে)'
+                  : 'Extra Chamber Dates (Outside regular days)'}
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="date"
+                  value={newExtraDate}
+                  onChange={(e) => setNewExtraDate(e.target.value)}
+                  className="flex-1 px-3 py-1.5 text-xs bg-white border border-emerald-300 rounded-lg tabular-nums"
+                />
+                <button
+                  type="button"
+                  onClick={addExtraChamberDate}
+                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 whitespace-nowrap"
+                >
+                  {lang === 'bn' ? '+ যোগ করুন' : '+ Add'}
+                </button>
+              </div>
+              {form.extraChamberDates.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {form.extraChamberDates.map((dStr) => {
+                    const wk = getWeekdayFromDateString(dStr);
+                    return (
+                      <span
+                        key={dStr}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-300 text-emerald-900 text-[11px] font-semibold tabular-nums"
+                      >
+                        {formatDisplayDate(dStr)} ({lang === 'bn' ? DAY_LABELS_BN[wk.key] || wk.key : wk.key})
+                        <button
+                          type="button"
+                          onClick={() => removeExtraChamberDate(dStr)}
+                          className="text-emerald-700 hover:text-rose-700"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <label className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-800">
+                <CalendarOff className="w-3.5 h-3.5" />
+                {lang === 'bn'
+                  ? 'বন্ধ / যে তারিখ বা সপ্তাহে বসবেন না'
+                  : 'Off / Unavailable Date or Week'}
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="date"
+                  value={newOffStart}
+                  onChange={(e) => setNewOffStart(e.target.value)}
+                  className="flex-1 min-w-[125px] px-2.5 py-1.5 text-xs bg-white border border-rose-300 rounded-lg tabular-nums"
+                  title={lang === 'bn' ? 'শুরুর তারিখ' : 'Start date'}
+                />
+                <span className="text-[11px] text-slate-500">{lang === 'bn' ? 'থেকে' : 'to'}</span>
+                <input
+                  type="date"
+                  value={newOffEnd}
+                  min={newOffStart || undefined}
+                  onChange={(e) => setNewOffEnd(e.target.value)}
+                  className="flex-1 min-w-[125px] px-2.5 py-1.5 text-xs bg-white border border-rose-300 rounded-lg tabular-nums"
+                  title={lang === 'bn' ? 'শেষ তারিখ (ঐচ্ছিক - পুরো সপ্তাহ বন্ধ করতে)' : 'End date (optional for a full week)'}
+                />
+                <button
+                  type="button"
+                  onClick={addUnavailableDateRange}
+                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-rose-700 text-white hover:bg-rose-800 whitespace-nowrap"
+                >
+                  {lang === 'bn' ? '+ বন্ধ দিন' : '+ Mark Off'}
+                </button>
+              </div>
+              {form.unavailableDates.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1 max-h-24 overflow-y-auto">
+                  {form.unavailableDates.map((dStr) => {
+                    const wk = getWeekdayFromDateString(dStr);
+                    return (
+                      <span
+                        key={dStr}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 border border-rose-300 text-rose-900 text-[11px] font-semibold tabular-nums"
+                      >
+                        {formatDisplayDate(dStr)} ({lang === 'bn' ? DAY_LABELS_BN[wk.key] || wk.key : wk.key})
+                        <button
+                          type="button"
+                          onClick={() => removeUnavailableDate(dStr)}
+                          className="text-rose-700 hover:text-rose-950"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
 
@@ -934,6 +1103,20 @@ export function DoctorsPage({ onToast }: DoctorsPageProps) {
                         {(docItem.notes || '').includes('সার্জারি করা হয়') && (
                           <p className="text-[11.5px] font-semibold text-emerald-700 mt-0.5">
                             {lang === 'bn' ? '✓ সার্জারি করা হয়' : '✓ Surgery available'}
+                          </p>
+                        )}
+                        {(docItem.extraChamberDates?.length || 0) > 0 && (
+                          <p className="text-[11px] font-semibold text-emerald-700 mt-0.5 tabular-nums">
+                            {lang === 'bn'
+                              ? `+ অতিরিক্ত তারিখ: ${docItem.extraChamberDates!.length} টি`
+                              : `+ Extra dates: ${docItem.extraChamberDates!.length}`}
+                          </p>
+                        )}
+                        {(docItem.unavailableDates?.length || 0) > 0 && (
+                          <p className="text-[11px] font-semibold text-rose-700 mt-0.5 tabular-nums">
+                            {lang === 'bn'
+                              ? `• বন্ধ/ছুটি: ${docItem.unavailableDates!.length} দিন`
+                              : `• Off dates: ${docItem.unavailableDates!.length}`}
                           </p>
                         )}
                         {docItem.notes && (

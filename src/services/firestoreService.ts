@@ -25,6 +25,7 @@ import {
   DailyNotice,
   DiagnosticTest,
   Doctor,
+  getReportCategoryLabel,
   HospitalSettings,
   MarketingPerson,
   MonthlyAccountClosure,
@@ -33,6 +34,7 @@ import {
   PhoneCall,
   PriceHistory,
   Referral,
+  ReportCategory,
   ReportDelivery,
   ReportEntry,
   RpRecord,
@@ -99,6 +101,16 @@ export async function saveDoctor(
     designation: clampStr(data.designation, 120),
     mobile: clampStr(data.mobile, BLUEPRINT_LIMITS.MOBILE_MAX),
     chamberDays: data.chamberDays.slice(0, 7),
+    extraChamberDates: Array.from(
+      new Set((data.extraChamberDates || []).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))
+    )
+      .sort()
+      .slice(0, 120),
+    unavailableDates: Array.from(
+      new Set((data.unavailableDates || []).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))
+    )
+      .sort()
+      .slice(0, 120),
     chamberStartTime: clampStr(data.chamberStartTime, 20),
     chamberEndTime: clampStr(data.chamberEndTime, 20),
     appointmentFee: roundMoney(Math.max(0, Number(data.appointmentFee) || 0)),
@@ -340,69 +352,98 @@ export async function createAppointmentSafe(
 
   try {
     const serialType = data.serialType === 'ReportShow' ? 'ReportShow' : 'Consultation';
-    const serialNumber =
-      data.requestedSerial && data.requestedSerial > 0
-        ? Math.trunc(data.requestedSerial)
-        : await sbNextAppointmentSerial(dateStr, doctorId, serialType);
-
     const docPrefix = serialType === 'ReportShow' ? 'R' : 'S';
-    const docId = `${dateStr}_${doctorId}_${docPrefix}${serialNumber}`;
+    const maxAttempts = data.requestedSerial && data.requestedSerial > 0 ? 1 : 5;
+    let lastError: unknown = null;
+    let result: Appointment | null = null;
+    let finalDocId = '';
+    let finalSerialNumber = 1;
     const appointmentId = generateRecordId('APT');
 
-    const result = await runTransaction(db, async (tx) => {
-      const aptRef = doc(db, 'appointments', docId);
-      const existingDoc = await tx.get(aptRef);
-      if (existingDoc.exists()) {
-        const label = serialType === 'ReportShow' ? `R-${serialNumber}` : `#${serialNumber}`;
-        throw new Error(`SERIAL_DUPLICATE: Serial ${label} already exists for this doctor on ${dateStr}.`);
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const serialNumber =
+        data.requestedSerial && data.requestedSerial > 0
+          ? Math.trunc(data.requestedSerial)
+          : await sbNextAppointmentSerial(dateStr, doctorId, serialType);
+      const docId = `${dateStr}_${doctorId}_${docPrefix}${serialNumber}`;
+
+      try {
+        result = await runTransaction(db, async (tx) => {
+          const aptRef = doc(db, 'appointments', docId);
+          const existingDoc = await tx.get(aptRef);
+          if (existingDoc.exists()) {
+            const label = serialType === 'ReportShow' ? `R-${serialNumber}` : `#${serialNumber}`;
+            throw new Error(`SERIAL_DUPLICATE: Serial ${label} already exists for this doctor on ${dateStr}.`);
+          }
+
+          const payload = {
+            appointmentId,
+            date: dateStr,
+            serialNumber,
+            serialType,
+            doctorId,
+            doctorName: clampStr(data.doctorName, BLUEPRINT_LIMITS.NAME_MAX),
+            patientId: sanitizeId(data.patientId),
+            patientName: clampStr(data.patientName, BLUEPRINT_LIMITS.NAME_MAX),
+            patientMobile: clampStr(data.patientMobile, BLUEPRINT_LIMITS.MOBILE_MAX),
+            patientAddress: clampStr(data.patientAddress, BLUEPRINT_LIMITS.ADDRESS_MAX),
+            pcDoctorName: clampStr(data.pcDoctorName, BLUEPRINT_LIMITS.NAME_MAX),
+            staffId: clampStr(data.staffId, 64),
+            staffName: clampStr(data.staffName, BLUEPRINT_LIMITS.NAME_MAX),
+            marketingId: clampStr(data.marketingId, 64),
+            marketingPersonName: clampStr(data.marketingPersonName, BLUEPRINT_LIMITS.NAME_MAX),
+            referralSource: data.referralSource,
+            appointmentFee: roundMoney(Math.max(0, Number(data.appointmentFee) || 0)),
+            appointmentStatus: data.appointmentStatus,
+            attendanceStatus: data.attendanceStatus,
+            notes: clampStr(data.notes, BLUEPRINT_LIMITS.NOTES_MAX),
+            isDeleted: false,
+            createdBy: actor.uid,
+            updatedBy: actor.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+
+          tx.set(aptRef, payload);
+          return { ...payload, docId } as unknown as Appointment;
+        });
+        finalDocId = docId;
+        finalSerialNumber = serialNumber;
+        break;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const isDuplicate =
+          msg.startsWith('SERIAL_DUPLICATE:') ||
+          msg.includes('23505') ||
+          msg.toLowerCase().includes('duplicate key');
+        if (isDuplicate && attempt + 1 < maxAttempts) {
+          lastError = err;
+          continue;
+        }
+        throw err;
       }
+    }
 
-      const payload = {
-        appointmentId,
-        date: dateStr,
-        serialNumber,
-        serialType,
-        doctorId,
-        doctorName: clampStr(data.doctorName, BLUEPRINT_LIMITS.NAME_MAX),
-        patientId: sanitizeId(data.patientId),
-        patientName: clampStr(data.patientName, BLUEPRINT_LIMITS.NAME_MAX),
-        patientMobile: clampStr(data.patientMobile, BLUEPRINT_LIMITS.MOBILE_MAX),
-        patientAddress: clampStr(data.patientAddress, BLUEPRINT_LIMITS.ADDRESS_MAX),
-        pcDoctorName: clampStr(data.pcDoctorName, BLUEPRINT_LIMITS.NAME_MAX),
-        staffId: clampStr(data.staffId, 64),
-        staffName: clampStr(data.staffName, BLUEPRINT_LIMITS.NAME_MAX),
-        marketingId: clampStr(data.marketingId, 64),
-        marketingPersonName: clampStr(data.marketingPersonName, BLUEPRINT_LIMITS.NAME_MAX),
-        referralSource: data.referralSource,
-        appointmentFee: roundMoney(Math.max(0, Number(data.appointmentFee) || 0)),
-        appointmentStatus: data.appointmentStatus,
-        attendanceStatus: data.attendanceStatus,
-        notes: clampStr(data.notes, BLUEPRINT_LIMITS.NOTES_MAX),
-        isDeleted: false,
-        createdBy: actor.uid,
-        updatedBy: actor.uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-
-      tx.set(aptRef, payload);
-      return { ...payload, docId } as unknown as Appointment;
-    });
+    if (!result) {
+      throw lastError || new Error('Failed to allocate a unique sequential serial number.');
+    }
 
     await recordAuditLog({
       actorUid: actor.uid,
       username: actor.username,
       actionType: 'Create',
       moduleName: 'appointments',
-      recordId: docId,
+      recordId: finalDocId,
       previousValue: null,
       newValue: {
         appointmentId,
         date: dateStr,
-        serialNumber,
+        serialNumber: finalSerialNumber,
         serialType,
         doctorName: data.doctorName,
         patientName: data.patientName,
+        staffName: data.staffName,
+        pcDoctorName: data.pcDoctorName,
       },
     });
 
@@ -428,17 +469,42 @@ export async function updateAppointmentFields(
       updatedBy: actor.uid,
       updatedAt: serverTimestamp(),
     };
-    if (allowAdminFields) {
-      if (updates.date !== undefined) cleanUpdates.date = clampStr(updates.date, 10);
-      if (updates.serialNumber !== undefined) cleanUpdates.serialNumber = Math.max(1, Math.trunc(Number(updates.serialNumber) || 1));
-      if (updates.doctorId !== undefined) cleanUpdates.doctorId = sanitizeId(updates.doctorId);
-      if (updates.doctorName !== undefined) cleanUpdates.doctorName = clampStr(updates.doctorName, BLUEPRINT_LIMITS.NAME_MAX);
-      if (updates.patientName !== undefined) cleanUpdates.patientName = clampStr(updates.patientName, BLUEPRINT_LIMITS.NAME_MAX);
-      if (updates.patientMobile !== undefined) cleanUpdates.patientMobile = clampStr(updates.patientMobile, BLUEPRINT_LIMITS.MOBILE_MAX);
-      if (updates.patientAddress !== undefined) cleanUpdates.patientAddress = clampStr(updates.patientAddress, BLUEPRINT_LIMITS.ADDRESS_MAX);
+    const nextDate = updates.date !== undefined ? clampStr(updates.date, 10) : previous.date;
+    const nextDoctorId = updates.doctorId !== undefined ? sanitizeId(updates.doctorId) : previous.doctorId;
+    const nextSerialType =
+      updates.serialType !== undefined
+        ? updates.serialType === 'ReportShow'
+          ? 'ReportShow'
+          : 'Consultation'
+        : previous.serialType === 'ReportShow'
+        ? 'ReportShow'
+        : 'Consultation';
+    const prevSerialType = previous.serialType === 'ReportShow' ? 'ReportShow' : 'Consultation';
+    const slotChanged =
+      nextDate !== previous.date ||
+      nextDoctorId !== previous.doctorId ||
+      nextSerialType !== prevSerialType;
+
+    // Allow staff with appointments permission to edit core patient/doctor/date details
+    if (updates.date !== undefined) cleanUpdates.date = nextDate;
+    if (updates.doctorId !== undefined) cleanUpdates.doctorId = nextDoctorId;
+    if (updates.doctorName !== undefined) cleanUpdates.doctorName = clampStr(updates.doctorName, BLUEPRINT_LIMITS.NAME_MAX);
+    if (updates.patientName !== undefined) cleanUpdates.patientName = clampStr(updates.patientName, BLUEPRINT_LIMITS.NAME_MAX);
+    if (updates.patientMobile !== undefined) cleanUpdates.patientMobile = clampStr(updates.patientMobile, BLUEPRINT_LIMITS.MOBILE_MAX);
+    if (updates.patientAddress !== undefined) cleanUpdates.patientAddress = clampStr(updates.patientAddress, BLUEPRINT_LIMITS.ADDRESS_MAX);
+
+    if (allowAdminFields && updates.serialNumber !== undefined) {
+      cleanUpdates.serialNumber = Math.max(1, Math.trunc(Number(updates.serialNumber) || 1));
+    } else if (slotChanged) {
+      cleanUpdates.serialNumber = await sbNextAppointmentSerial(
+        nextDate,
+        nextDoctorId,
+        nextSerialType
+      );
     }
+
     if (updates.serialType !== undefined) {
-      cleanUpdates.serialType = updates.serialType === 'ReportShow' ? 'ReportShow' : 'Consultation';
+      cleanUpdates.serialType = nextSerialType;
     }
     if (updates.appointmentStatus !== undefined) cleanUpdates.appointmentStatus = updates.appointmentStatus;
     if (updates.attendanceStatus !== undefined) cleanUpdates.attendanceStatus = updates.attendanceStatus;
@@ -484,15 +550,17 @@ export async function upsertReportEntrySynced(
   data: Omit<ReportEntry, 'docId' | 'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt' | 'isDeleted'>,
   isEdit: boolean,
   previous?: ReportEntry | null,
-  allowDeliveredOverride = false
+  allowDeliveredOverride = false,
+  docIdOverride?: string
 ): Promise<void> {
   const safeReportId = sanitizeId(data.reportId);
-  const path = `report_entries/${safeReportId}`;
+  const safeDocId = sanitizeId(docIdOverride || previous?.docId || safeReportId);
+  const path = `report_entries/${safeDocId}`;
 
   try {
     await runTransaction(db, async (tx) => {
-      const entryRef = doc(db, 'report_entries', safeReportId);
-      const deliveryRef = doc(db, 'report_deliveries', safeReportId);
+      const entryRef = doc(db, 'report_entries', safeDocId);
+      const deliveryRef = doc(db, 'report_deliveries', safeDocId);
       const existingEntry = await tx.get(entryRef);
       const existingDelivery = await tx.get(deliveryRef);
 
@@ -512,6 +580,7 @@ export async function upsertReportEntrySynced(
         const nextRemarks = clampStr(data.remarks, BLUEPRINT_LIMITS.NOTES_MAX);
 
         const entryUpdates: Record<string, unknown> = {
+          date: clampStr(data.date, 10),
           reportCategory: nextCategory,
           reportType: nextType,
           receivedBy: nextReceivedBy,
@@ -523,7 +592,6 @@ export async function upsertReportEntrySynced(
           updatedAt: serverTimestamp(),
         };
         if (allowDeliveredOverride) {
-          entryUpdates.date = clampStr(data.date, 10);
           entryUpdates.patientName = clampStr(data.patientName, BLUEPRINT_LIMITS.NAME_MAX);
           entryUpdates.patientMobile = clampStr(data.patientMobile, BLUEPRINT_LIMITS.MOBILE_MAX);
         }
@@ -606,7 +674,7 @@ export async function upsertReportEntrySynced(
       username: actor.username,
       actionType: isEdit ? 'Edit' : 'Create',
       moduleName: 'report_entries',
-      recordId: safeReportId,
+      recordId: safeDocId,
       previousValue: previous ?? null,
       newValue: data,
     });
@@ -623,11 +691,126 @@ export async function upsertReportEntrySynced(
 }
 
 /**
+ * Create one or more report categories under the same given Report ID (synced with Delivery Counter).
+ * Uses composite docIds `${reportId}__${category}` so Blood, X-Ray, ECG, Ultrasound etc. can coexist under one ID.
+ */
+export async function createMultiCategoryReportEntriesSafe(
+  actor: ActorContext,
+  params: {
+    date: string;
+    reportId: string;
+    categories: ReportCategory[];
+    receivedBy: string;
+  }
+): Promise<{ created: ReportCategory[]; skipped: ReportCategory[] }> {
+  const safeReportId = sanitizeId(params.reportId);
+  const uniqueCategories = Array.from(new Set(params.categories));
+  if (safeReportId.length < 1 || uniqueCategories.length === 0) {
+    throw new Error('VALIDATION: Report ID and at least one category are required.');
+  }
+
+  const created: ReportCategory[] = [];
+  const skipped: ReportCategory[] = [];
+  const safeDate = clampStr(params.date, 10);
+  const safeReceivedBy = clampStr(params.receivedBy || actor.username || 'Staff', BLUEPRINT_LIMITS.NAME_MAX);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      for (const cat of uniqueCategories) {
+        const catKey = sanitizeId(cat);
+        const docId = sanitizeId(`${safeReportId}__${catKey}`);
+        const entryRef = doc(db, 'report_entries', docId);
+        const deliveryRef = doc(db, 'report_deliveries', docId);
+        const existingEntry = await tx.get(entryRef);
+
+        if (existingEntry.exists() && !existingEntry.data().isDeleted) {
+          skipped.push(cat);
+          continue;
+        }
+
+        const entryId = generateRecordId('ENT');
+        const deliveryId = generateRecordId('DEL');
+        const catLabel = getReportCategoryLabel(cat, 'bn');
+
+        tx.set(entryRef, {
+          entryId,
+          date: safeDate,
+          reportId: safeReportId,
+          patientId: 'WALKIN',
+          patientName: '-',
+          patientMobile: '',
+          reportCategory: cat,
+          reportType: catLabel,
+          receivedBy: safeReceivedBy,
+          deliveredBy: '',
+          currentStatus: 'Received',
+          remarks: '',
+          isDeleted: false,
+          createdBy: actor.uid,
+          updatedBy: actor.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.set(deliveryRef, {
+          deliveryId,
+          deliveryDate: '',
+          deliveryTime: '',
+          reportId: safeReportId,
+          patientId: 'WALKIN',
+          patientName: '-',
+          patientMobile: '',
+          reportCategory: cat,
+          reportType: catLabel,
+          receivedBy: safeReceivedBy,
+          deliveredBy: '',
+          deliveryMethod: 'Direct Counter Delivery',
+          whatsappRecipient: '',
+          whatsappConfirmationStatus: 'Not Applicable',
+          deliveryStatus: 'Pending',
+          notes: '',
+          isDeleted: false,
+          createdBy: actor.uid,
+          updatedBy: actor.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        created.push(cat);
+      }
+    });
+
+    if (created.length > 0) {
+      await recordAuditLog({
+        actorUid: actor.uid,
+        username: actor.username,
+        actionType: 'Create',
+        moduleName: 'report_entries',
+        recordId: safeReportId,
+        previousValue: null,
+        newValue: {
+          date: safeDate,
+          reportId: safeReportId,
+          categories: created,
+          receivedBy: safeReceivedBy,
+        },
+      });
+    }
+
+    return { created, skipped };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `report_entries/${safeReportId}`);
+    return { created: [], skipped: [] };
+  }
+}
+
+/**
  * Transaction-safe Report Delivery preventing duplicate delivery and requiring authorized staff & time.
  */
 export async function completeReportDeliverySafe(
   actor: ActorContext,
   params: {
+    docId?: string;
     reportId: string;
     deliveryDate: string;
     deliveryTime: string;
@@ -639,7 +822,8 @@ export async function completeReportDeliverySafe(
   }
 ): Promise<void> {
   const safeReportId = sanitizeId(params.reportId);
-  const path = `report_deliveries/${safeReportId}`;
+  const safeDocId = sanitizeId(params.docId || safeReportId);
+  const path = `report_deliveries/${safeDocId}`;
 
   if (params.deliveredBy.trim().length < 2 || params.deliveryTime.trim().length < 3) {
     throw new Error('DELIVERY_VALIDATION: Authorized delivery person name and delivery time are required.');
@@ -647,8 +831,8 @@ export async function completeReportDeliverySafe(
 
   try {
     await runTransaction(db, async (tx) => {
-      const deliveryRef = doc(db, 'report_deliveries', safeReportId);
-      const entryRef = doc(db, 'report_entries', safeReportId);
+      const deliveryRef = doc(db, 'report_deliveries', safeDocId);
+      const entryRef = doc(db, 'report_entries', safeDocId);
       const deliverySnap = await tx.get(deliveryRef);
       const entrySnap = await tx.get(entryRef);
 
@@ -694,7 +878,7 @@ export async function completeReportDeliverySafe(
       actionType: 'Edit',
       moduleName: 'report_deliveries',
       recordId: safeReportId,
-      previousValue: { deliveryStatus: 'Pending' },
+      previousValue: { deliveryStatus: 'Pending', docId: safeDocId },
       newValue: {
         deliveryStatus: 'Delivered',
         deliveredBy: params.deliveredBy,
@@ -714,6 +898,111 @@ export async function completeReportDeliverySafe(
       throw error;
     }
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Bulk deliver multiple pending report categories under one Report ID in a single action.
+ */
+export async function completeReportDeliveriesBatchSafe(
+  actor: ActorContext,
+  params: {
+    reportId: string;
+    items: Array<{ docId: string; reportCategory: ReportCategory }>;
+    deliveryDate: string;
+    deliveryTime: string;
+    deliveredBy: string;
+    deliveryMethod: ReportDelivery['deliveryMethod'];
+    whatsappRecipient: string;
+    whatsappConfirmationStatus: ReportDelivery['whatsappConfirmationStatus'];
+    notes: string;
+  }
+): Promise<{ deliveredCount: number; skippedCount: number }> {
+  const safeReportId = sanitizeId(params.reportId);
+  if (params.deliveredBy.trim().length < 2 || params.deliveryTime.trim().length < 3) {
+    throw new Error('DELIVERY_VALIDATION: Authorized delivery person name and delivery time are required.');
+  }
+  if (!params.items || params.items.length === 0) {
+    throw new Error('DELIVERY_VALIDATION: Please select at least one pending report to deliver.');
+  }
+
+  let deliveredCount = 0;
+  let skippedCount = 0;
+  const deliveredCategories: ReportCategory[] = [];
+
+  try {
+    await runTransaction(db, async (tx) => {
+      for (const item of params.items) {
+        const safeDocId = sanitizeId(item.docId || safeReportId);
+        const deliveryRef = doc(db, 'report_deliveries', safeDocId);
+        const entryRef = doc(db, 'report_entries', safeDocId);
+        const deliverySnap = await tx.get(deliveryRef);
+        const entrySnap = await tx.get(entryRef);
+
+        if (!deliverySnap.exists()) {
+          skippedCount += 1;
+          continue;
+        }
+        const current = deliverySnap.data() as ReportDelivery;
+        if (current.deliveryStatus !== 'Pending') {
+          skippedCount += 1;
+          continue;
+        }
+
+        tx.update(deliveryRef, {
+          deliveryDate: clampStr(params.deliveryDate, 20),
+          deliveryTime: clampStr(params.deliveryTime, 20),
+          deliveredBy: clampStr(params.deliveredBy, BLUEPRINT_LIMITS.NAME_MAX),
+          deliveryMethod: params.deliveryMethod,
+          whatsappRecipient: clampStr(params.whatsappRecipient, BLUEPRINT_LIMITS.MOBILE_MAX),
+          whatsappConfirmationStatus: params.whatsappConfirmationStatus,
+          deliveryStatus: 'Delivered',
+          notes: clampStr(params.notes, BLUEPRINT_LIMITS.NOTES_MAX),
+          updatedBy: actor.uid,
+          updatedAt: serverTimestamp(),
+        });
+
+        if (entrySnap.exists()) {
+          tx.update(entryRef, {
+            deliveredBy: clampStr(params.deliveredBy, BLUEPRINT_LIMITS.NAME_MAX),
+            currentStatus: 'Delivered',
+            remarks: clampStr(params.notes, BLUEPRINT_LIMITS.NOTES_MAX),
+            updatedBy: actor.uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        deliveredCount += 1;
+        deliveredCategories.push(item.reportCategory);
+      }
+    });
+
+    if (deliveredCount > 0) {
+      await recordAuditLog({
+        actorUid: actor.uid,
+        username: actor.username,
+        actionType: 'Edit',
+        moduleName: 'report_deliveries',
+        recordId: safeReportId,
+        previousValue: { deliveryStatus: 'Pending', count: deliveredCount },
+        newValue: {
+          deliveryStatus: 'Delivered',
+          categories: deliveredCategories,
+          deliveredBy: params.deliveredBy,
+          deliveryDate: params.deliveryDate,
+          deliveryTime: params.deliveryTime,
+          deliveryMethod: params.deliveryMethod,
+        },
+      });
+    }
+
+    return { deliveredCount, skippedCount };
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('DELIVERY_VALIDATION:')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `report_deliveries/${safeReportId}`);
+    return { deliveredCount: 0, skippedCount: 0 };
   }
 }
 
@@ -765,7 +1054,7 @@ export async function updateReportDeliveryAdmin(
   },
   previous: ReportDelivery
 ): Promise<void> {
-  const safeReportId = sanitizeId(reportId);
+  const safeReportId = sanitizeId(previous.docId || reportId);
   const path = `report_deliveries/${safeReportId}`;
   if (
     updates.deliveryStatus === 'Delivered' &&
@@ -1647,7 +1936,7 @@ export async function softArchiveReportPair(
   previousDelivery?: ReportDelivery | null,
   allowDeliveredOverride = false
 ): Promise<void> {
-  const safeId = sanitizeId(reportId);
+  const safeId = sanitizeId(previousEntry?.docId || previousDelivery?.docId || reportId);
   try {
     await runTransaction(db, async (tx) => {
       const entryRef = doc(db, 'report_entries', safeId);
