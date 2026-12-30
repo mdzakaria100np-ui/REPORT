@@ -1006,6 +1006,185 @@ export async function completeReportDeliveriesBatchSafe(
   }
 }
 
+/**
+ * Direct Report Delivery Counter action:
+ * For each selected category under one Report ID, delivers existing pending records OR creates+delivers
+ * missing records in both report_entries and report_deliveries in sync.
+ */
+export async function quickCreateAndDeliverBatchSafe(
+  actor: ActorContext,
+  params: {
+    date: string;
+    reportId: string;
+    categories: ReportCategory[];
+    existingDocIdsByCategory?: Partial<Record<ReportCategory, string>>;
+    deliveryTime: string;
+    deliveredBy: string;
+    deliveryMethod: ReportDelivery['deliveryMethod'];
+    whatsappRecipient: string;
+    whatsappConfirmationStatus: ReportDelivery['whatsappConfirmationStatus'];
+    notes: string;
+  }
+): Promise<{ deliveredCount: number; skippedCount: number }> {
+  const safeReportId = sanitizeId(params.reportId);
+  const uniqueCategories = Array.from(new Set(params.categories));
+  if (!safeReportId || uniqueCategories.length === 0) {
+    throw new Error('DELIVERY_VALIDATION: Report ID and at least one category are required.');
+  }
+  if (params.deliveredBy.trim().length < 2 || params.deliveryTime.trim().length < 3) {
+    throw new Error('DELIVERY_VALIDATION: Authorized delivery person name and delivery time are required.');
+  }
+
+  const safeDate = clampStr(params.date, 10);
+  const safeTime = clampStr(params.deliveryTime, 20);
+  const safeDeliveredBy = clampStr(params.deliveredBy, BLUEPRINT_LIMITS.NAME_MAX);
+  const safeNotes = clampStr(params.notes, BLUEPRINT_LIMITS.NOTES_MAX);
+  const safeWhatsapp = clampStr(params.whatsappRecipient, BLUEPRINT_LIMITS.MOBILE_MAX);
+
+  let deliveredCount = 0;
+  let skippedCount = 0;
+  const deliveredCategories: ReportCategory[] = [];
+
+  try {
+    await runTransaction(db, async (tx) => {
+      for (const cat of uniqueCategories) {
+        const mappedDocId = params.existingDocIdsByCategory?.[cat];
+        const docId = sanitizeId(mappedDocId || `${safeReportId}__${sanitizeId(cat)}`);
+        const deliveryRef = doc(db, 'report_deliveries', docId);
+        const entryRef = doc(db, 'report_entries', docId);
+        const deliverySnap = await tx.get(deliveryRef);
+        const entrySnap = await tx.get(entryRef);
+        const catLabel = getReportCategoryLabel(cat, 'bn');
+
+        if (deliverySnap.exists() && !deliverySnap.data().isDeleted) {
+          const current = deliverySnap.data() as ReportDelivery;
+          if (current.deliveryStatus === 'Delivered' || current.deliveryStatus === 'Cancelled') {
+            skippedCount += 1;
+            continue;
+          }
+
+          tx.update(deliveryRef, {
+            deliveryDate: safeDate,
+            deliveryTime: safeTime,
+            deliveredBy: safeDeliveredBy,
+            deliveryMethod: params.deliveryMethod,
+            whatsappRecipient: safeWhatsapp,
+            whatsappConfirmationStatus: params.whatsappConfirmationStatus,
+            deliveryStatus: 'Delivered',
+            notes: safeNotes,
+            updatedBy: actor.uid,
+            updatedAt: serverTimestamp(),
+          });
+
+          if (entrySnap.exists()) {
+            tx.update(entryRef, {
+              deliveredBy: safeDeliveredBy,
+              currentStatus: 'Delivered',
+              remarks: safeNotes,
+              updatedBy: actor.uid,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.set(entryRef, {
+              entryId: generateRecordId('ENT'),
+              date: safeDate,
+              reportId: safeReportId,
+              patientId: current.patientId || 'WALKIN',
+              patientName: current.patientName || '-',
+              patientMobile: current.patientMobile || '',
+              reportCategory: cat,
+              reportType: catLabel,
+              receivedBy: current.receivedBy || safeDeliveredBy,
+              deliveredBy: safeDeliveredBy,
+              currentStatus: 'Delivered',
+              remarks: safeNotes,
+              isDeleted: false,
+              createdBy: actor.uid,
+              updatedBy: actor.uid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } else {
+          tx.set(entryRef, {
+            entryId: generateRecordId('ENT'),
+            date: safeDate,
+            reportId: safeReportId,
+            patientId: 'WALKIN',
+            patientName: '-',
+            patientMobile: '',
+            reportCategory: cat,
+            reportType: catLabel,
+            receivedBy: safeDeliveredBy,
+            deliveredBy: safeDeliveredBy,
+            currentStatus: 'Delivered',
+            remarks: safeNotes,
+            isDeleted: false,
+            createdBy: actor.uid,
+            updatedBy: actor.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.set(deliveryRef, {
+            deliveryId: generateRecordId('DEL'),
+            deliveryDate: safeDate,
+            deliveryTime: safeTime,
+            reportId: safeReportId,
+            patientId: 'WALKIN',
+            patientName: '-',
+            patientMobile: '',
+            reportCategory: cat,
+            reportType: catLabel,
+            receivedBy: safeDeliveredBy,
+            deliveredBy: safeDeliveredBy,
+            deliveryMethod: params.deliveryMethod,
+            whatsappRecipient: safeWhatsapp,
+            whatsappConfirmationStatus: params.whatsappConfirmationStatus,
+            deliveryStatus: 'Delivered',
+            notes: safeNotes,
+            isDeleted: false,
+            createdBy: actor.uid,
+            updatedBy: actor.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        deliveredCount += 1;
+        deliveredCategories.push(cat);
+      }
+    });
+
+    if (deliveredCount > 0) {
+      await recordAuditLog({
+        actorUid: actor.uid,
+        username: actor.username,
+        actionType: 'Create',
+        moduleName: 'report_deliveries',
+        recordId: safeReportId,
+        previousValue: null,
+        newValue: {
+          deliveryStatus: 'Delivered',
+          categories: deliveredCategories,
+          deliveredBy: safeDeliveredBy,
+          deliveryDate: safeDate,
+          deliveryTime: safeTime,
+          deliveryMethod: params.deliveryMethod,
+        },
+      });
+    }
+
+    return { deliveredCount, skippedCount };
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('DELIVERY_VALIDATION:')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, `report_deliveries/${safeReportId}`);
+    return { deliveredCount: 0, skippedCount: 0 };
+  }
+}
+
 export async function updateWhatsappConfirmation(
   actor: ActorContext,
   reportId: string,

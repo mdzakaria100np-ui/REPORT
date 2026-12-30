@@ -16,7 +16,9 @@ import { useAuth } from '../context/AuthContext';
 import { TRANSLATIONS } from '../i18n/translations';
 import { isSupabaseConfigured, resendStaffVerificationEmail } from '../lib/supabase';
 
-const PORTRAIT_URL = '/assets/login/zakaria_portrait_clean.png';
+import enhancedPortraitUrl from '../assets/images/chairman_portrait_enhanced_1798604426130.jpg';
+
+const PORTRAIT_URL = enhancedPortraitUrl;
 const SIGNATURE_LOGO_URL = '/assets/login/zakaria_logo_alpha.png';
 const BUILDING_FACADE_URL = '/assets/login/lb_tower_facade.png';
 
@@ -198,7 +200,7 @@ export function LoginPage() {
               {/* Actual Framed Portrait Photo */}
               {!portraitFailed && (
                 <div className="shrink-0 mt-1 rounded-[18px] p-[3px] bg-gradient-to-b from-[#FFF8E7] via-[#FFE1A8] to-[#F7941D] shadow-[0_14px_28px_-6px_rgba(55,15,0,0.5)]">
-                  <div className="w-[88px] sm:w-[104px] h-[150px] sm:h-[178px] rounded-[15px] overflow-hidden bg-[#ECECEC]">
+                  <div className="w-[100px] sm:w-[116px] h-[132px] sm:h-[154px] rounded-[15px] overflow-hidden bg-[#ECECEC]">
                     <img
                       src={PORTRAIT_URL}
                       alt="Md Zakaria"

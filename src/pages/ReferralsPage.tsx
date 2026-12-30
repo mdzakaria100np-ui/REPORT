@@ -16,8 +16,8 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useHospitalData } from '../context/HospitalDataContext';
 import { TRANSLATIONS } from '../i18n/translations';
-import { Referral, ReferralSource, RpStatus } from '../types/hospital';
-import { savePatient, saveReferralWithRpSync, softArchiveReferralAndRpPair } from '../services/firestoreService';
+import { getReferralSourceLabel, HOSPITAL_DEPARTMENTS, Referral, ReferralSource, RpStatus } from '../types/hospital';
+import { savePatient, saveReferralWithRpSync, softArchiveReferralAndRpPair, updateRpStatusSynced } from '../services/firestoreService';
 import { formatDisplayDate, generateRecordId, getDhakaDateString, isValidBdPhone } from '../utils/timezone';
 import { exportToExcel } from '../utils/exportUtils';
 import { PrintReportLayout } from '../components/PrintReportLayout';
@@ -416,11 +416,11 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (form.patientName.trim().length < 2 || !form.patientMobile.trim()) {
+    if (form.patientName.trim().length < 2) {
       onToast('error', t.common.requiredField);
       return;
     }
-    if (!isValidBdPhone(form.patientMobile)) {
+    if (form.patientMobile.trim() && !isValidBdPhone(form.patientMobile)) {
       onToast('error', t.common.invalidPhone);
       return;
     }
@@ -441,15 +441,20 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
       return;
     }
 
-    // Strict single-source binding to eliminate cross-category double counting
-    const pcDoctorName = form.referralSourceType === 'PC Doctor' ? form.pcDoctorName.trim() : '';
-    const staffObj =
-      form.referralSourceType === 'Internal Staff' ? staff.find((s) => s.staffId === form.staffId) : undefined;
-    const mktObj =
-      form.referralSourceType === 'Marketing Personnel'
-        ? marketingPersons.find((m) => m.marketingId === form.marketingId)
-        : undefined;
-    const sourcePersonName = pcDoctorName || staffObj?.name || mktObj?.name || 'General/Direct';
+    // Preserve combined attribution (e.g., PC Doctor + Staff) while primary source stays single-counted
+    const pcDoctorName = form.pcDoctorName.trim();
+    const staffObj = form.staffId ? staff.find((s) => s.staffId === form.staffId) : undefined;
+    const mktObj = form.marketingId
+      ? marketingPersons.find((m) => m.marketingId === form.marketingId)
+      : undefined;
+    const sourcePersonName =
+      form.referralSourceType === 'PC Doctor'
+        ? pcDoctorName || staffObj?.name || mktObj?.name || 'General/Direct'
+        : form.referralSourceType === 'Internal Staff'
+        ? staffObj?.name || pcDoctorName || mktObj?.name || 'General/Direct'
+        : form.referralSourceType === 'Marketing Personnel'
+        ? mktObj?.name || pcDoctorName || staffObj?.name || 'General/Direct'
+        : 'General/Direct';
 
     setSaving(true);
     try {
@@ -632,6 +637,41 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
     }
   };
 
+  const handleQuickRpSubmit = async (item: Referral) => {
+    const linkedRp = rpRecords.find((rp) => rp.referralId === item.referralId);
+    if (!linkedRp) return;
+    setSaving(true);
+    try {
+      if (demoMode) {
+        setDemoStore((prev) => ({
+          ...prev,
+          referrals: prev.referrals.map((r) =>
+            r.referralId === item.referralId ? { ...r, submissionStatus: 'Submitted' } : r
+          ),
+          rpRecords: prev.rpRecords.map((rp) =>
+            rp.rpId === linkedRp.rpId
+              ? { ...rp, rpStatus: 'Submitted', submittedBy: rp.submittedBy || userAccount!.fullName }
+              : rp
+          ),
+        }));
+      } else {
+        await updateRpStatusSynced(
+          { uid: userAccount!.uid, username: userAccount!.fullName },
+          linkedRp,
+          'Submitted',
+          linkedRp.notes || '',
+          isSuperAdmin
+        );
+        await refreshAll();
+      }
+      onToast('success', lang === 'bn' ? 'RP জমা সম্পন্ন হয়েছে।' : 'RP marked as Submitted.');
+    } catch (err) {
+      onToast('error', (err as Error).message || t.common.errorOccurred);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const periodSubtitle =
     periodMode === 'DAY'
       ? `${t.common.date}: ${formatDisplayDate(dayFilter)}`
@@ -673,7 +713,7 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
       { header: 'Patient ID', value: (r) => r.patientId },
       { header: 'Patient Name', value: (r) => r.patientName },
       { header: 'Mobile', value: (r) => r.patientMobile },
-      { header: 'Source Type', value: (r) => r.referralSourceType },
+      { header: 'Source Type', value: (r) => getReferralSourceLabel(r.referralSourceType, lang) },
       { header: 'PC Doctor', value: (r) => r.pcDoctorName },
       { header: 'Staff', value: (r) => r.staffName },
       { header: 'Marketing', value: (r) => r.marketingPersonName },
@@ -740,39 +780,31 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
         )}
       </div>
 
-      {/* KPI Strip (Deduplicated) */}
-      <div className="no-print grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
+      {/* Clean 4-Card KPI Strip (Deduplicated) */}
+      <div className="no-print grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-[11.5px] text-slate-500">{lang === 'bn' ? 'মোট রেফারেল' : 'Unique Referrals'}</p>
+          <p className="text-xs text-slate-500">{lang === 'bn' ? 'মোট রেফারেল' : 'Unique Referrals'}</p>
           <p className="text-xl font-bold tabular-nums text-slate-900 mt-1">{registerStats.total}</p>
+          <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+            PC: {registerStats.pcDoctor} · {lang === 'bn' ? 'স্টাফ' : 'Staff'}: {registerStats.internalStaff} · {lang === 'bn' ? 'মার্কেটিং' : 'Mkt'}: {registerStats.marketing}
+          </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-[11.5px] text-slate-500">{lang === 'bn' ? 'একক রোগী' : 'Unique Patients'}</p>
+          <p className="text-xs text-slate-500">{lang === 'bn' ? 'একক রোগী' : 'Unique Patients'}</p>
           <p className="text-xl font-bold tabular-nums text-[#F26722] mt-1">{registerStats.uniquePatients}</p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-[11.5px] text-slate-500">{t.statuses['Not Submitted']}</p>
+          <p className="text-xs text-slate-500">{t.statuses['Not Submitted']}</p>
           <p className="text-xl font-bold tabular-nums text-amber-700 mt-1">{registerStats.notSubmitted}</p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-[11.5px] text-slate-500">{t.statuses.Submitted}</p>
-          <p className="text-xl font-bold tabular-nums text-[#F26722] mt-1">{registerStats.submitted}</p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-[11.5px] text-slate-500">{t.statuses.Verified}</p>
-          <p className="text-xl font-bold tabular-nums text-[#047857] mt-1">{registerStats.verified}</p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-[11.5px] text-slate-500">PC Doctor</p>
-          <p className="text-xl font-bold tabular-nums text-slate-900 mt-1">{registerStats.pcDoctor}</p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-[11.5px] text-slate-500">Internal Staff</p>
-          <p className="text-xl font-bold tabular-nums text-slate-900 mt-1">{registerStats.internalStaff}</p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-[11.5px] text-slate-500">Marketing</p>
-          <p className="text-xl font-bold tabular-nums text-slate-900 mt-1">{registerStats.marketing}</p>
+          <p className="text-xs text-slate-500">{lang === 'bn' ? 'জমা ও যাচাইকৃত RP' : 'Submitted / Verified RP'}</p>
+          <p className="text-xl font-bold tabular-nums text-[#047857] mt-1">
+            {registerStats.submitted + registerStats.verified}
+            <span className="text-xs font-normal text-slate-500 ml-1.5">
+              ({registerStats.submitted}S · {registerStats.verified}V)
+            </span>
+          </p>
         </div>
       </div>
 
@@ -856,10 +888,10 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
                   className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="ALL">{lang === 'bn' ? 'সকল উৎস' : 'All Sources'}</option>
-                  <option value="PC Doctor">PC Doctor</option>
-                  <option value="Internal Staff">Internal Staff</option>
-                  <option value="Marketing Personnel">Marketing Personnel</option>
-                  <option value="General/Direct">General/Direct</option>
+                  <option value="PC Doctor">{getReferralSourceLabel('PC Doctor', lang)}</option>
+                  <option value="Internal Staff">{getReferralSourceLabel('Internal Staff', lang)}</option>
+                  <option value="Marketing Personnel">{getReferralSourceLabel('Marketing Personnel', lang)}</option>
+                  <option value="General/Direct">{getReferralSourceLabel('General/Direct', lang)}</option>
                 </select>
               </div>
 
@@ -1055,21 +1087,21 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'রোগীর মোবাইল *' : 'Patient Mobile *'}
+                {lang === 'bn' ? 'রোগীর মোবাইল (ঐচ্ছিক)' : 'Patient Mobile (Optional)'}
               </label>
               <input
                 type="text"
                 value={form.patientMobile}
                 onChange={(e) => setForm({ ...form, patientMobile: e.target.value })}
                 disabled={Boolean(editing) && !isSuperAdmin}
+                placeholder="01XXXXXXXXX"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums disabled:bg-slate-100"
-                required
               />
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'রেফারেল উৎস (একটি নির্বাচন করুন) *' : 'Referral Source Type (Single Source) *'}
+                {lang === 'bn' ? 'রেফারেল উৎস *' : 'Referral Source *'}
               </label>
               <select
                 value={form.referralSourceType}
@@ -1077,55 +1109,52 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
                   setForm({
                     ...form,
                     referralSourceType: e.target.value as ReferralSource,
-                    pcDoctorName: '',
-                    staffId: '',
-                    marketingId: '',
                   })
                 }
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
-                <option value="PC Doctor">PC Doctor</option>
-                <option value="Internal Staff">Internal Staff</option>
-                <option value="Marketing Personnel">Marketing Personnel</option>
-                <option value="General/Direct">General/Direct</option>
+                <option value="PC Doctor">{getReferralSourceLabel('PC Doctor', lang)}</option>
+                <option value="Internal Staff">{getReferralSourceLabel('Internal Staff', lang)}</option>
+                <option value="Marketing Personnel">{getReferralSourceLabel('Marketing Personnel', lang)}</option>
+                <option value="General/Direct">{getReferralSourceLabel('General/Direct', lang)}</option>
               </select>
             </div>
 
-            {form.referralSourceType === 'PC Doctor' && (
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  {lang === 'bn' ? 'পিসি ডাক্তারের নাম *' : 'PC Doctor Name *'}
-                </label>
-                <PcDoctorAutocomplete
-                  value={form.pcDoctorName}
-                  onChange={(val) => setForm({ ...form, pcDoctorName: val })}
-                  extraNames={knownPcDoctors}
-                  placeholder={lang === 'bn' ? 'নাম, এলাকা বা মোবাইল লিখুন...' : 'Search PC doctor, area, or phone...'}
-                  required
-                />
-              </div>
-            )}
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                {lang === 'bn'
+                  ? `পিসি ডাক্তারের নাম${form.referralSourceType === 'PC Doctor' ? ' *' : ' (যদি জড়িত থাকে)'}`
+                  : `PC Doctor Name${form.referralSourceType === 'PC Doctor' ? ' *' : ''}`}
+              </label>
+              <PcDoctorAutocomplete
+                value={form.pcDoctorName}
+                onChange={(val) => setForm({ ...form, pcDoctorName: val })}
+                extraNames={knownPcDoctors}
+                placeholder={lang === 'bn' ? 'নাম, এলাকা বা মোবাইল লিখুন...' : 'Search PC doctor, area, or phone...'}
+                required={form.referralSourceType === 'PC Doctor'}
+              />
+            </div>
 
-            {form.referralSourceType === 'Internal Staff' && (
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  {lang === 'bn' ? 'স্টাফ নির্বাচন *' : 'Internal Staff *'}
-                </label>
-                <select
-                  value={form.staffId}
-                  onChange={(e) => setForm({ ...form, staffId: e.target.value })}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  required
-                >
-                  <option value="">-- Select Staff --</option>
-                  {activeStaff.map((s) => (
-                    <option key={s.staffId} value={s.staffId}>
-                      #{s.staffNumber} {s.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                {lang === 'bn'
+                  ? `স্টাফ${form.referralSourceType === 'Internal Staff' ? ' *' : ' (যদি জড়িত থাকে)'}`
+                  : `Internal Staff${form.referralSourceType === 'Internal Staff' ? ' *' : ''}`}
+              </label>
+              <select
+                value={form.staffId}
+                onChange={(e) => setForm({ ...form, staffId: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                required={form.referralSourceType === 'Internal Staff'}
+              >
+                <option value="">{lang === 'bn' ? '-- স্টাফ নির্বাচন (ঐচ্ছিক) --' : '-- Select Staff --'}</option>
+                {activeStaff.map((s) => (
+                  <option key={s.staffId} value={s.staffId}>
+                    #{s.staffNumber} {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
 
             {form.referralSourceType === 'Marketing Personnel' && (
               <div>
@@ -1138,7 +1167,7 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   required
                 >
-                  <option value="">-- Select Marketing --</option>
+                  <option value="">{lang === 'bn' ? '-- মার্কেটিং কর্মী --' : '-- Select Marketing --'}</option>
                   {activeMarketing.map((m) => (
                     <option key={m.marketingId} value={m.marketingId}>
                       {m.name}
@@ -1168,14 +1197,38 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
 
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'ডায়াগনস্টিক টেস্টসমূহ' : 'Diagnostic Tests'}
+                {lang === 'bn' ? 'বিভাগ / ডায়াগনস্টিক টেস্টসমূহ' : 'Departments / Diagnostic Tests'}
               </label>
+              <div className="mb-2 flex flex-wrap gap-1.5">
+                {HOSPITAL_DEPARTMENTS.map((dept) => {
+                  const token = lang === 'bn' ? dept.nameBn : dept.nameEn;
+                  const active = form.diagnosticTests
+                    .toLowerCase()
+                    .split(',')
+                    .map((s) => s.trim())
+                    .includes(token.toLowerCase());
+                  return (
+                    <button
+                      key={dept.key}
+                      type="button"
+                      onClick={() => appendTestToken(token)}
+                      className={`px-2.5 py-1 text-xs rounded-lg border font-medium transition-colors ${
+                        active
+                          ? 'bg-[#FFF0E6] border-[#F26722] text-[#9A3406]'
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-[#FFF0E6] hover:border-[#F26722]/50'
+                      }`}
+                    >
+                      + {token}
+                    </button>
+                  );
+                })}
+              </div>
               <input
                 type="text"
                 list="ref-tests-list"
                 value={form.diagnosticTests}
                 onChange={(e) => setForm({ ...form, diagnosticTests: e.target.value })}
-                placeholder="CBC, USG Whole Abdomen, ECG..."
+                placeholder={lang === 'bn' ? 'উপর থেকে ক্লিক করুন বা লিখুন (CBC, USG, ECG...)' : 'Click above or type tests...'}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
               />
               <datalist id="ref-tests-list">
@@ -1183,36 +1236,32 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
                   <option key={tst.testId} value={tst.testName} />
                 ))}
               </datalist>
-              {activeTests.length > 0 && (
-                <div className="mt-1.5 flex flex-wrap gap-1">
-                  {activeTests.slice(0, 8).map((tst) => (
-                    <button
-                      key={tst.testId}
-                      type="button"
-                      onClick={() => appendTestToken(tst.testName)}
-                      className="px-2 py-0.5 text-[11.5px] rounded border border-slate-200 bg-slate-50 text-slate-700 hover:bg-[#FFF0E6] hover:border-[#F26722]/60"
-                    >
-                      + {tst.testName}
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 {lang === 'bn' ? 'RP জমা অবস্থা' : 'RP Submission Status'}
               </label>
-              <select
-                value={form.submissionStatus}
-                onChange={(e) => setForm({ ...form, submissionStatus: e.target.value as RpStatus })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-              >
-                <option value="Not Submitted">{t.statuses['Not Submitted']}</option>
-                <option value="Submitted">{t.statuses.Submitted}</option>
-                <option value="Verified">{t.statuses.Verified}</option>
-                <option value="Cancelled">{t.statuses.Cancelled}</option>
-              </select>
+              <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+                {(['Not Submitted', 'Submitted', 'Verified'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setForm({ ...form, submissionStatus: st })}
+                    className={`py-1.5 px-1 text-[11px] font-semibold rounded-md transition-colors ${
+                      form.submissionStatus === st
+                        ? st === 'Verified'
+                          ? 'bg-emerald-600 text-white'
+                          : st === 'Submitted'
+                          ? 'bg-[#F26722] text-white'
+                          : 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {t.statuses[st]}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div>
@@ -1369,7 +1418,8 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
                       <td className="py-2 px-2 tabular-nums">{formatDisplayDate(r.date)}</td>
                       <td className="py-2 px-2">{r.patientName} ({r.patientMobile})</td>
                       <td className="py-2 px-2">
-                        {r.referralSourceType} — {r.pcDoctorName || r.staffName || r.marketingPersonName || 'Direct'}
+                        {getReferralSourceLabel(r.referralSourceType, lang)} —{' '}
+                        {[r.pcDoctorName, r.staffName, r.marketingPersonName].filter(Boolean).join(' / ') || 'Direct'}
                       </td>
                       <td className="py-2 px-2">{r.diagnosticTests || '-'}</td>
                       <td className="py-2 px-2">{r.submissionStatus}</td>
@@ -1414,24 +1464,36 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
                           {r.patientId} · {r.patientMobile}
                         </p>
                       </td>
-                      <td className="py-3 px-4 text-xs">
-                        <p className="font-medium text-slate-800">{r.referralSourceType}</p>
-                        <p className="text-slate-500">
-                          {r.pcDoctorName || r.staffName || r.marketingPersonName || 'Direct'}
-                        </p>
+                      <td className="py-3 px-4 text-xs space-y-0.5">
+                        <p className="font-medium text-slate-800">{getReferralSourceLabel(r.referralSourceType, lang)}</p>
+                        {r.pcDoctorName && (
+                          <p className="text-slate-600">
+                            <span className="font-semibold text-[#C9480B]">{lang === 'bn' ? 'পিসি ডা.:' : 'PC Dr:'}</span> {r.pcDoctorName}
+                          </p>
+                        )}
+                        {r.staffName && (
+                          <p className="text-slate-600">
+                            <span className="font-semibold text-slate-700">{lang === 'bn' ? 'স্টাফ:' : 'Staff:'}</span> {r.staffName}
+                          </p>
+                        )}
+                        {r.marketingPersonName && (
+                          <p className="text-slate-600">
+                            <span className="font-semibold text-amber-700">{lang === 'bn' ? 'মার্কেটিং:' : 'Mkt:'}</span> {r.marketingPersonName}
+                          </p>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-600">{r.diagnosticTests || '-'}</td>
                       <td className="py-3 px-4 text-xs font-semibold">
                         <span
-                          className={
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md border ${
                             r.submissionStatus === 'Verified'
-                              ? 'text-[#047857]'
+                              ? 'bg-emerald-50 border-emerald-200 text-[#047857]'
                               : r.submissionStatus === 'Submitted'
-                              ? 'text-[#F26722]'
+                              ? 'bg-[#FFF0E6] border-[#F26722]/30 text-[#C9480B]'
                               : r.submissionStatus === 'Cancelled'
-                              ? 'text-[#F26722]'
-                              : 'text-amber-700'
-                          }
+                              ? 'bg-slate-100 border-slate-200 text-slate-500'
+                              : 'bg-amber-50 border-amber-200 text-amber-800'
+                          }`}
                         >
                           {t.statuses[r.submissionStatus]}
                         </span>
@@ -1456,6 +1518,18 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
                           </div>
                         ) : (
                           <div className="inline-flex items-center gap-1.5">
+                            {r.submissionStatus === 'Not Submitted' && (
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => handleQuickRpSubmit(r)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#047857] hover:bg-[#065f46] text-white text-xs font-semibold"
+                                title={lang === 'bn' ? 'এক ক্লিকে RP জমা দিন' : 'Quick Submit RP'}
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                {lang === 'bn' ? 'RP জমা' : 'Submit'}
+                              </button>
+                            )}
                             {locked ? (
                               <span
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-100 text-slate-500 text-xs"
@@ -1638,7 +1712,7 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
                 <tbody className="divide-y divide-slate-100">
                   {sourceSummaryRows.map((s) => (
                     <tr key={s.source} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-4 font-semibold text-slate-900">{s.source}</td>
+                      <td className="py-3 px-4 font-semibold text-slate-900">{getReferralSourceLabel(s.source, lang)}</td>
                       <td className="py-3 px-4 text-right tabular-nums text-slate-600">{s.appointments}</td>
                       <td className="py-3 px-4 text-right tabular-nums text-slate-600">{s.unlinkedAppointments}</td>
                       <td className="py-3 px-4 text-right tabular-nums font-medium text-[#F26722]">{s.referrals}</td>

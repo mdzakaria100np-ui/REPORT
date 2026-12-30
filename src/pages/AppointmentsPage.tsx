@@ -6,9 +6,11 @@ import {
   Calendar,
   CalendarDays,
   Check,
+  ClipboardList,
   Clock,
   Edit2,
   FileSpreadsheet,
+  FileText,
   MapPin,
   Phone,
   Plus,
@@ -56,6 +58,7 @@ import {
   getDhakaDateString,
   getWeekdayFromDateString,
   isValidBdPhone,
+  shiftDateString,
   WeekdayKey,
 } from '../utils/timezone';
 import { exportToExcel } from '../utils/exportUtils';
@@ -239,7 +242,7 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
 
   const selectedFormDoctorNextDates = useMemo(() => {
     if (!selectedFormDoctor) return [];
-    return getNextAvailableDatesForDoctor(selectedFormDoctor, getDhakaDateString(), 3);
+    return getNextAvailableDatesForDoctor(selectedFormDoctor, getDhakaDateString(), 8);
   }, [selectedFormDoctor]);
 
   const formDoctorDateStats = useMemo(() => {
@@ -292,6 +295,125 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
       .reduce((m, a) => Math.max(m, a.serialNumber), 0);
     return { consultation: maxConsult + 1, reportShow: maxReport + 1 };
   }, [appointments, selectedFilterDoctor, dateFilter]);
+
+  const selectedFilterDoctorNextDates = useMemo(() => {
+    if (!selectedFilterDoctor) return [];
+    return getNextAvailableDatesForDoctor(selectedFilterDoctor, getDhakaDateString(), 8);
+  }, [selectedFilterDoctor]);
+
+  const selectedFilterDoctorUpcomingBookings = useMemo(() => {
+    if (!selectedFilterDoctor) return [] as Array<{ date: string; consultation: number; reportShow: number }>;
+    const todayStr = getDhakaDateString();
+    const map = new Map<string, { consultation: number; reportShow: number }>();
+    appointments.forEach((a) => {
+      if (a.doctorId !== selectedFilterDoctor.doctorId) return;
+      if (a.appointmentStatus === 'Cancelled') return;
+      if (!a.date || a.date < todayStr) return;
+      const cur = map.get(a.date) || { consultation: 0, reportShow: 0 };
+      if (normalizeSerialType(a.serialType) === 'ReportShow') cur.reportShow += 1;
+      else cur.consultation += 1;
+      map.set(a.date, cur);
+    });
+    return Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, counts]) => ({ date, ...counts }))
+      .slice(0, 10);
+  }, [appointments, selectedFilterDoctor]);
+
+  const getDoctorDateSerialSummary = (doctorId: string, targetDate: string) => {
+    const dayList = appointments.filter((a) => a.doctorId === doctorId && a.date === targetDate);
+    const valid = dayList.filter((a) => a.appointmentStatus !== 'Cancelled');
+    const maxConsult = dayList
+      .filter((a) => normalizeSerialType(a.serialType) === 'Consultation')
+      .reduce((m, a) => Math.max(m, a.serialNumber), 0);
+    const maxReport = dayList
+      .filter((a) => normalizeSerialType(a.serialType) === 'ReportShow')
+      .reduce((m, a) => Math.max(m, a.serialNumber), 0);
+    return {
+      consultation: valid.filter((a) => normalizeSerialType(a.serialType) === 'Consultation').length,
+      reportShow: valid.filter((a) => normalizeSerialType(a.serialType) === 'ReportShow').length,
+      nextConsultation: maxConsult + 1,
+      nextReportShow: maxReport + 1,
+    };
+  };
+
+  const selectedFilterDoctorScheduleOverrides = useMemo(() => {
+    if (!selectedFilterDoctor) return { extra: [] as string[], off: [] as string[] };
+    const todayStr = getDhakaDateString();
+    const extra = Array.from(new Set(selectedFilterDoctor.extraChamberDates || []))
+      .filter((d) => d >= todayStr)
+      .sort()
+      .slice(0, 6);
+    const off = Array.from(new Set(selectedFilterDoctor.unavailableDates || []))
+      .filter((d) => d >= todayStr)
+      .sort()
+      .slice(0, 6);
+    return { extra, off };
+  }, [selectedFilterDoctor]);
+
+  const selectedDoctorBreakdown = useMemo(() => {
+    const scope = selectedFilterDoctor
+      ? appointments.filter(
+          (a) => a.doctorId === selectedFilterDoctor.doctorId && (!dateFilter || a.date === dateFilter)
+        )
+      : [];
+    const valid = scope.filter((a) => a.appointmentStatus !== 'Cancelled');
+    const consultValid = valid.filter((a) => normalizeSerialType(a.serialType) === 'Consultation');
+    const reportValid = valid.filter((a) => normalizeSerialType(a.serialType) === 'ReportShow');
+    const isPresent = (a: Appointment) =>
+      a.attendanceStatus === 'Present' || a.appointmentStatus === 'Completed';
+    return {
+      total: valid.length,
+      cancelled: scope.length - valid.length,
+      consultation: {
+        total: consultValid.length,
+        present: consultValid.filter(isPresent).length,
+        waiting: consultValid.filter((a) => !isPresent(a) && a.attendanceStatus === 'Waiting').length,
+        absent: consultValid.filter((a) => a.attendanceStatus === 'Absent').length,
+        fees: consultValid.filter(isPresent).reduce((s, a) => s + a.appointmentFee, 0),
+        expectedFees: consultValid.reduce((s, a) => s + a.appointmentFee, 0),
+      },
+      reportShow: {
+        total: reportValid.length,
+        present: reportValid.filter(isPresent).length,
+        waiting: reportValid.filter((a) => !isPresent(a) && a.attendanceStatus === 'Waiting').length,
+        absent: reportValid.filter((a) => a.attendanceStatus === 'Absent').length,
+        fees: reportValid.filter(isPresent).reduce((s, a) => s + a.appointmentFee, 0),
+      },
+    };
+  }, [appointments, selectedFilterDoctor, dateFilter]);
+
+  const doctorDateCountsMap = useMemo(() => {
+    const map = new Map<string, { consultation: number; reportShow: number }>();
+    appointments.forEach((a) => {
+      if (dateFilter && a.date !== dateFilter) return;
+      if (a.appointmentStatus === 'Cancelled') return;
+      const cur = map.get(a.doctorId) || { consultation: 0, reportShow: 0 };
+      if (normalizeSerialType(a.serialType) === 'ReportShow') {
+        cur.reportShow += 1;
+      } else {
+        cur.consultation += 1;
+      }
+      map.set(a.doctorId, cur);
+    });
+    return map;
+  }, [appointments, dateFilter]);
+
+  const quickDoctorList = useMemo(() => {
+    const base = filteredDoctorOptions.filter((d) => d.status === 'Active');
+    const sitting: typeof base = [];
+    const withSerials: typeof base = [];
+    const rest: typeof base = [];
+    base.forEach((d) => {
+      const counts = doctorDateCountsMap.get(d.doctorId);
+      const hasCount = Boolean(counts && (counts.consultation > 0 || counts.reportShow > 0));
+      const sits = dateFilter ? doesDoctorSitOnDate(d, dateFilter).sits : false;
+      if (sits) sitting.push(d);
+      else if (hasCount) withSerials.push(d);
+      else rest.push(d);
+    });
+    return [...sitting, ...withSerials, ...rest];
+  }, [filteredDoctorOptions, doctorDateCountsMap, dateFilter]);
 
   const activeStaff = useMemo(
     () => staff.filter((s) => s.status === 'Active').sort((a, b) => a.staffNumber - b.staffNumber),
@@ -452,6 +574,16 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
     [statusFilteredAppointments]
   );
 
+  const filteredConsultationAppointments = useMemo(
+    () => statusFilteredAppointments.filter((a) => normalizeSerialType(a.serialType) === 'Consultation'),
+    [statusFilteredAppointments]
+  );
+
+  const filteredReportShowAppointments = useMemo(
+    () => statusFilteredAppointments.filter((a) => normalizeSerialType(a.serialType) === 'ReportShow'),
+    [statusFilteredAppointments]
+  );
+
   const summary = useMemo(() => {
     const valid = baseFilteredAppointments.filter((a) => a.appointmentStatus !== 'Cancelled');
     const actualPresent = valid.filter(
@@ -561,8 +693,9 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
     return formatChamberDaysLabel(days, lang);
   };
 
-  const handleOpenNewSerial = () => {
+  const handleOpenNewSerial = (forcedType?: SerialType, forcedDate?: string) => {
     setEditingApt(null);
+    setPrintPreview(false);
     setSelectedExistingPatientId('');
     const preDoc =
       doctorFilter !== 'ALL' ? activeDoctors.find((d) => d.doctorId === doctorFilter) : null;
@@ -572,9 +705,10 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
       ? departmentFilter
       : 'ALL';
     const initialType: SerialType =
-      serialTypeFilter === 'ReportShow' ? 'ReportShow' : 'Consultation';
+      forcedType ?? (serialTypeFilter === 'ReportShow' ? 'ReportShow' : 'Consultation');
+    const targetDate = forcedDate || dateFilter || getDhakaDateString();
     setForm({
-      date: dateFilter || getDhakaDateString(),
+      date: targetDate,
       department: preDept,
       doctorId: preDoc ? preDoc.doctorId : '',
       serialType: initialType,
@@ -599,6 +733,13 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
       notes: '',
     });
     setShowForm(true);
+  };
+
+  const openA4Print = (mode: SerialTypeFilterOption) => {
+    setShowForm(false);
+    setEditingApt(null);
+    setPrintListMode(mode);
+    setPrintPreview(true);
   };
 
   const openEditAppointment = (apt: Appointment) => {
@@ -899,6 +1040,8 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
 
       onToast('success', t.common.savedSuccess);
       setDateFilter(form.date);
+      setDepartmentFilter(getDoctorDept(doctor.specialty));
+      setDoctorFilter(doctor.doctorId);
       setShowForm(false);
       setSelectedExistingPatientId('');
     } catch (err) {
@@ -1190,6 +1333,65 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
           })}
         </div>
 
+        {/* One-Click Quick Doctor Selector Chips */}
+        {quickDoctorList.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+            <span className="text-[11.5px] font-semibold text-slate-500 mr-1">
+              {lang === 'bn' ? 'দ্রুত ডাক্তার বাছুন:' : 'Quick Doctor:'}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setDoctorFilter('ALL');
+                setDepartmentFilter('ALL');
+              }}
+              className={`px-2.5 py-1 rounded-lg text-[11.5px] font-semibold border transition-colors cursor-pointer ${
+                doctorFilter === 'ALL'
+                  ? 'bg-[#5C1F05] text-white border-[#5C1F05]'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              {lang === 'bn' ? 'সকল' : 'All'}
+            </button>
+            {quickDoctorList.map((d) => {
+              const active = doctorFilter === d.doctorId;
+              const check = dateFilter ? doesDoctorSitOnDate(d, dateFilter) : null;
+              const counts = doctorDateCountsMap.get(d.doctorId);
+              const consultC = counts?.consultation || 0;
+              const reportC = counts?.reportShow || 0;
+              return (
+                <button
+                  key={d.doctorId}
+                  type="button"
+                  onClick={() => {
+                    setDoctorFilter(d.doctorId);
+                    setDepartmentFilter(getDoctorDept(d.specialty));
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-semibold border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#F26722] text-white border-[#C9480B] shadow-xs'
+                      : check?.sits
+                      ? 'bg-[#FFF0E6] text-[#5C1F05] border-[#F26722]/35 hover:bg-orange-100'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <span>{d.name}</span>
+                  {(consultC > 0 || reportC > 0) && (
+                    <span
+                      className={`text-[10.5px] font-bold px-1.5 py-0.5 rounded tabular-nums ${
+                        active ? 'bg-white/25 text-white' : 'bg-white text-[#5C1F05] border border-orange-200'
+                      }`}
+                    >
+                      {consultC}
+                      {reportC > 0 ? `/R${reportC}` : ''}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Secondary Controls Row */}
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 pt-2 border-t border-slate-100">
           <div className="flex flex-wrap items-center gap-2.5 flex-1">
@@ -1307,8 +1509,8 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
             </button>
             <button
               type="button"
-              onClick={handleOpenNewSerial}
-              className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#F26722] hover:bg-[#F26722] text-white text-xs font-semibold rounded-lg"
+              onClick={() => handleOpenNewSerial()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#F26722] hover:bg-[#C9480B] text-white text-xs font-semibold rounded-lg cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               {lang === 'bn' ? 'নতুন সিরিয়াল' : 'New Serial'}
@@ -1317,133 +1519,555 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
         </div>
       </div>
 
-      {/* Selected Doctor Full Information Card (Revealed after Doctor is selected) */}
-      {selectedFilterDoctor && !showForm && (
-        <div className="no-print bg-white border border-[#F26722]/35 rounded-xl p-4 sm:p-5">
-          <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-base font-bold text-[#5C1F05]">{selectedFilterDoctor.name}</h3>
-                <span className="text-[11.5px] font-semibold px-2 py-0.5 rounded bg-[#FFF0E6] text-[#F26722] border border-[#F26722]/25">
-                  {getDoctorDept(selectedFilterDoctor.specialty)}
-                </span>
-                {isFilterDoctorSitting !== null && (
-                  <span
-                    className={`text-[11.5px] font-semibold px-2 py-0.5 rounded ${
-                      isFilterDoctorSitting
-                        ? 'bg-[#F26722] text-white'
-                        : 'bg-amber-100 text-[#7A2B06]'
-                    }`}
-                  >
-                    {isFilterDoctorSitting
-                      ? lang === 'bn'
-                        ? 'আজ চেম্বার আছে'
-                        : 'Chamber Open'
-                      : lang === 'bn'
-                      ? 'এই বারে চেম্বার নেই'
-                      : 'Chamber Closed'}
+      {/* Selected Doctor Full Information & Serial Command Hub */}
+      {selectedFilterDoctor && !showForm && !editingApt && (
+        <div className="no-print bg-white border border-[#F26722]/40 rounded-2xl overflow-hidden shadow-xs">
+          {/* Header with Complete Doctor Details */}
+          <div className="p-4 sm:p-5 bg-gradient-to-r from-[#FFF8EB] via-[#FFF0E6] to-white border-b border-[#F26722]/20">
+            <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+              <div className="space-y-2 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="w-8 h-8 rounded-lg bg-[#F26722] text-white flex items-center justify-center shrink-0">
+                    <Stethoscope className="w-4 h-4" />
+                  </div>
+                  <h3 className="text-lg font-bold text-[#5C1F05]">{selectedFilterDoctor.name}</h3>
+                  <span className="text-[11.5px] font-semibold px-2 py-0.5 rounded bg-white text-[#F26722] border border-[#F26722]/30">
+                    {getDoctorDept(selectedFilterDoctor.specialty)}
                   </span>
+                  {filterDoctorDateCheck && (
+                    <span
+                      className={`text-[11.5px] font-semibold px-2 py-0.5 rounded ${
+                        filterDoctorDateCheck.reason === 'extra_date'
+                          ? 'bg-emerald-700 text-white'
+                          : filterDoctorDateCheck.sits
+                          ? 'bg-[#F26722] text-white'
+                          : filterDoctorDateCheck.reason === 'unavailable_date'
+                          ? 'bg-rose-200 text-rose-900'
+                          : 'bg-amber-200 text-[#7A2B06]'
+                      }`}
+                    >
+                      {filterDoctorDateCheck.reason === 'extra_date'
+                        ? lang === 'bn'
+                          ? 'অতিরিক্ত চেম্বার দিন'
+                          : 'Extra Chamber Date'
+                        : filterDoctorDateCheck.sits
+                        ? lang === 'bn'
+                          ? dateFilter === getDhakaDateString()
+                            ? 'আজ চেম্বার আছে'
+                            : 'এই তারিখে চেম্বার আছে'
+                          : 'Chamber Open'
+                        : filterDoctorDateCheck.reason === 'unavailable_date'
+                        ? lang === 'bn'
+                          ? 'বন্ধ / ছুটি'
+                          : 'Unavailable / Off'
+                        : filterDoctorDateCheck.reason === 'wrong_week'
+                        ? lang === 'bn'
+                          ? `অন্য সপ্তাহ (${filterDoctorDateCheck.ruleLabelBn || ''})`
+                          : 'Alternate Week'
+                        : lang === 'bn'
+                        ? 'এই বারে চেম্বার নেই'
+                        : 'Chamber Closed'}
+                    </span>
+                  )}
+                  {hasSurgeryAvailable(selectedFilterDoctor) && (
+                    <span className="text-[11.5px] font-bold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      {lang === 'bn' ? '✓ সার্জারি করা হয়' : '✓ Surgery Available'}
+                    </span>
+                  )}
+                </div>
+
+                <p className="text-xs sm:text-[13px] text-slate-700 font-medium">
+                  {[selectedFilterDoctor.degree, selectedFilterDoctor.designation].filter(Boolean).join(' · ') ||
+                    (lang === 'bn' ? 'ডিগ্রি/পদবি তথ্য যুক্ত করা হয়নি' : 'No degree/designation listed')}
+                </p>
+
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 pt-0.5 text-xs text-slate-700">
+                  <span className="inline-flex items-center gap-1.5">
+                    <CalendarDays className="w-3.5 h-3.5 text-[#F26722]" />
+                    <strong>{lang === 'bn' ? 'চেম্বার বার:' : 'Chamber Days:'}</strong>{' '}
+                    {formatChamberDays(selectedFilterDoctor.chamberDays)}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 tabular-nums">
+                    <Clock className="w-3.5 h-3.5 text-[#F26722]" />
+                    <strong>{lang === 'bn' ? 'সময়:' : 'Time:'}</strong>{' '}
+                    {selectedFilterDoctor.chamberStartTime && selectedFilterDoctor.chamberEndTime
+                      ? `${formatDisplayTime12h(selectedFilterDoctor.chamberStartTime)} – ${formatDisplayTime12h(selectedFilterDoctor.chamberEndTime)}`
+                      : formatDisplayTime12h(
+                          selectedFilterDoctor.chamberStartTime,
+                          lang === 'bn' ? 'নির্ধারিত নয়' : 'Not set'
+                        )}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 tabular-nums">
+                    <Banknote className="w-3.5 h-3.5 text-[#C9480B]" />
+                    <strong>{lang === 'bn' ? 'ভিজিট ফি:' : 'Fee:'}</strong>{' '}
+                    <span className="font-bold text-[#5C1F05]">
+                      {formatBDT(selectedFilterDoctor.appointmentFee, lang)}
+                    </span>
+                  </span>
+                  {selectedFilterDoctor.notes && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-[#F26722]" />
+                      <strong>{lang === 'bn' ? 'রুম / নোট:' : 'Room / Notes:'}</strong>{' '}
+                      {selectedFilterDoctor.notes}
+                    </span>
+                  )}
+                  {selectedFilterDoctor.mobile && (
+                    <a
+                      href={`tel:${selectedFilterDoctor.mobile}`}
+                      className="inline-flex items-center gap-1.5 font-semibold text-[#F26722] hover:underline tabular-nums"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                      {selectedFilterDoctor.mobile}
+                    </a>
+                  )}
+                </div>
+
+                {/* Extra chamber dates / unavailable dates / next sitting dates */}
+                {(selectedFilterDoctorScheduleOverrides.extra.length > 0 ||
+                  selectedFilterDoctorScheduleOverrides.off.length > 0 ||
+                  (isFilterDoctorSitting === false && selectedFilterDoctorNextDates.length > 0)) && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1.5 text-[11.5px]">
+                    {selectedFilterDoctorScheduleOverrides.extra.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="font-semibold text-emerald-800">
+                          {lang === 'bn' ? 'অতিরিক্ত দিন:' : 'Extra dates:'}
+                        </span>
+                        {selectedFilterDoctorScheduleOverrides.extra.map((dStr) => (
+                          <button
+                            key={dStr}
+                            type="button"
+                            onClick={() => setDateFilter(dStr)}
+                            className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold hover:bg-emerald-100 tabular-nums cursor-pointer"
+                          >
+                            {formatDisplayDate(dStr)}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {selectedFilterDoctorScheduleOverrides.off.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="font-semibold text-rose-800">
+                          {lang === 'bn' ? 'বন্ধ / ছুটি:' : 'Off dates:'}
+                        </span>
+                        {selectedFilterDoctorScheduleOverrides.off.map((dStr) => (
+                          <span
+                            key={dStr}
+                            className="px-2 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-800 font-medium tabular-nums"
+                          >
+                            {formatDisplayDate(dStr)}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {isFilterDoctorSitting === false && selectedFilterDoctorNextDates.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="font-semibold text-[#7A2B06]">
+                          {lang === 'bn' ? 'পরবর্তী চেম্বার:' : 'Next chamber:'}
+                        </span>
+                        {selectedFilterDoctorNextDates.map((dStr) => {
+                          const wk = getWeekdayFromDateString(dStr);
+                          return (
+                            <button
+                              key={dStr}
+                              type="button"
+                              onClick={() => setDateFilter(dStr)}
+                              className="px-2 py-0.5 rounded bg-white border border-amber-300 text-[#7A2B06] font-semibold hover:bg-amber-50 tabular-nums cursor-pointer"
+                            >
+                              {formatDisplayDate(dStr)} ({lang === 'bn' ? DAY_LABELS_BN[wk.key] : wk.key})
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
-              <p className="text-xs text-slate-600">
-                {[selectedFilterDoctor.degree, selectedFilterDoctor.designation].filter(Boolean).join(' · ') ||
-                  (lang === 'bn' ? 'তথ্য যুক্ত করা হয়নি' : 'No degree/designation listed')}
-              </p>
-              <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 pt-1 text-xs text-slate-700">
-                <span className="inline-flex items-center gap-1.5">
-                  <CalendarDays className="w-3.5 h-3.5 text-[#F26722]" />
-                  <strong>{lang === 'bn' ? 'বার:' : 'Days:'}</strong>{' '}
-                  {formatChamberDays(selectedFilterDoctor.chamberDays)}
-                </span>
-                <span className="inline-flex items-center gap-1.5 tabular-nums">
-                  <Clock className="w-3.5 h-3.5 text-[#F26722]" />
-                  <strong>{lang === 'bn' ? 'সময়:' : 'Time:'}</strong>{' '}
-                  {selectedFilterDoctor.chamberStartTime && selectedFilterDoctor.chamberEndTime
-                    ? `${formatDisplayTime12h(selectedFilterDoctor.chamberStartTime)} – ${formatDisplayTime12h(selectedFilterDoctor.chamberEndTime)}`
-                    : formatDisplayTime12h(selectedFilterDoctor.chamberStartTime, lang === 'bn' ? 'নির্ধারিত নয়' : 'Not set')}
-                </span>
-                {hasSurgeryAvailable(selectedFilterDoctor) && (
-                  <span className="text-[11.5px] font-bold text-emerald-700">
-                    {lang === 'bn' ? '✓ সার্জারি করা হয়' : '✓ Surgery available'}
+
+              <div className="flex flex-col items-start lg:items-end gap-1.5 shrink-0">
+                <p className="text-xs font-semibold text-[#7A2B06]">
+                  {dateFilter
+                    ? formatFullDateWithDay(dateFilter, lang)
+                    : lang === 'bn'
+                    ? 'সকল তারিখ (মোট হিসাব)'
+                    : 'All Dates (Total)'}
+                </p>
+                <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                  <span className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 font-bold text-slate-900">
+                    {lang === 'bn' ? 'মোট সিরিয়াল:' : 'Total:'} {selectedDoctorBreakdown.total}
                   </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-white border border-[#F7941D]/35 font-bold text-[#7A2B06]">
+                    {lang === 'bn' ? 'সংগৃহীত ফি:' : 'Fees:'}{' '}
+                    {formatBDT(selectedDoctorBreakdown.consultation.fees + selectedDoctorBreakdown.reportShow.fees, lang)}
+                  </span>
+                  {selectedDoctorBreakdown.cancelled > 0 && (
+                    <span className="px-2 py-1 rounded-lg bg-rose-50 border border-rose-200 font-semibold text-rose-700">
+                      {lang === 'bn' ? 'বাতিল:' : 'Cancelled:'} {selectedDoctorBreakdown.cancelled}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Two Dedicated Serial Hubs: 1. রোগী দেখানো সিরিয়াল  &  2. রিপোর্ট দেখানো সিরিয়াল */}
+          <div className="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Hub 1: Patient Consultation Serials */}
+            <div
+              className={`rounded-xl border-2 p-4 transition-colors ${
+                serialTypeFilter === 'Consultation'
+                  ? 'border-[#F26722] bg-[#FFF0E6]/60'
+                  : 'border-orange-200/80 bg-[#FFF8EB]/50'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSerialTypeFilter(serialTypeFilter === 'Consultation' ? 'ALL' : 'Consultation')
+                  }
+                  className="text-left cursor-pointer group"
+                >
+                  <p className="text-xs font-bold text-[#C9480B] inline-flex items-center gap-1.5">
+                    <ClipboardList className="w-4 h-4" />
+                    {lang === 'bn' ? '১. রোগী দেখানো সিরিয়াল' : '1. Patient Consultation Serial'}
+                  </p>
+                  <div className="flex items-baseline gap-2.5 mt-1.5">
+                    <span className="text-3xl font-extrabold text-[#5C1F05] tabular-nums">
+                      {selectedDoctorBreakdown.consultation.total}
+                    </span>
+                    <span className="text-xs font-semibold text-slate-600">
+                      {lang === 'bn' ? 'জন রোগী' : 'patients'}
+                    </span>
+                  </div>
+                </button>
+                {filterDoctorNextSerial && (
+                  <div className="px-2.5 py-1.5 rounded-lg bg-white border border-[#F26722]/30 text-right shrink-0">
+                    <p className="text-[10.5px] font-semibold text-slate-500">
+                      {lang === 'bn' ? 'পরবর্তী সিরিয়াল' : 'Next Serial'}
+                    </p>
+                    <p className="text-base font-extrabold text-[#F26722] tabular-nums leading-tight">
+                      #{filterDoctorNextSerial.consultation}
+                    </p>
+                  </div>
                 )}
-                <span className="inline-flex items-center gap-1.5">
-                  <MapPin className="w-3.5 h-3.5 text-[#F26722]" />
-                  <strong>{lang === 'bn' ? 'রুম / নোট:' : 'Room:'}</strong>{' '}
-                  {selectedFilterDoctor.notes || '—'}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 mt-2.5 text-[11.5px] font-semibold tabular-nums">
+                <span className="text-[#047857]">
+                  {lang === 'bn' ? 'উপস্থিত:' : 'Present:'} {selectedDoctorBreakdown.consultation.present}
                 </span>
-                {selectedFilterDoctor.mobile && (
-                  <a
-                    href={`tel:${selectedFilterDoctor.mobile}`}
-                    className="inline-flex items-center gap-1.5 font-medium text-[#F26722] hover:underline tabular-nums"
-                  >
-                    <Phone className="w-3.5 h-3.5" />
-                    {selectedFilterDoctor.mobile}
-                  </a>
-                )}
+                <span className="text-[#C9480B]">
+                  {lang === 'bn' ? 'অপেক্ষমাণ:' : 'Waiting:'} {selectedDoctorBreakdown.consultation.waiting}
+                </span>
+                <span className="text-amber-700">
+                  {lang === 'bn' ? 'অনুপস্থিত:' : 'Absent:'} {selectedDoctorBreakdown.consultation.absent}
+                </span>
+                <span className="text-slate-600">
+                  {lang === 'bn' ? 'ফি:' : 'Fees:'}{' '}
+                  {formatBDT(selectedDoctorBreakdown.consultation.fees, lang)}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 mt-3.5 pt-3 border-t border-orange-200/70">
+                <button
+                  type="button"
+                  onClick={() => handleOpenNewSerial('Consultation')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#F26722] hover:bg-[#C9480B] text-white text-xs font-bold rounded-lg shadow-xs cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {lang === 'bn'
+                    ? `রোগী সিরিয়াল দিন${filterDoctorNextSerial ? ` (#${filterDoctorNextSerial.consultation})` : ''}`
+                    : `Book Patient Serial${filterDoctorNextSerial ? ` (#${filterDoctorNextSerial.consultation})` : ''}`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openA4Print('Consultation')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-orange-50 text-[#5C1F05] border border-[#F26722]/40 text-xs font-bold rounded-lg cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5 text-[#F26722]" />
+                  {lang === 'bn' ? 'রোগী সিরিয়াল A4 প্রিন্ট' : 'Print Consultation A4'}
+                </button>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <div className="px-3 py-2 rounded-lg bg-[#FFF8EB] border border-[#F7941D]/35 text-right">
-                <p className="text-[11.5px] text-[#7A2B06]">{lang === 'bn' ? 'ডাক্তার ফি' : 'Fee'}</p>
-                <p className="text-sm font-bold text-[#5C1F05] tabular-nums">
-                  {formatBDT(selectedFilterDoctor.appointmentFee, lang)}
-                </p>
+            {/* Hub 2: Report Showing Serials */}
+            <div
+              className={`rounded-xl border-2 p-4 transition-colors ${
+                serialTypeFilter === 'ReportShow'
+                  ? 'border-[#047857] bg-emerald-50/80'
+                  : 'border-emerald-200/80 bg-emerald-50/35'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSerialTypeFilter(serialTypeFilter === 'ReportShow' ? 'ALL' : 'ReportShow')
+                  }
+                  className="text-left cursor-pointer group"
+                >
+                  <p className="text-xs font-bold text-[#047857] inline-flex items-center gap-1.5">
+                    <FileText className="w-4 h-4" />
+                    {lang === 'bn' ? '২. রিপোর্ট দেখানো সিরিয়াল' : '2. Report Showing Serial'}
+                  </p>
+                  <div className="flex items-baseline gap-2.5 mt-1.5">
+                    <span className="text-3xl font-extrabold text-[#065F46] tabular-nums">
+                      {selectedDoctorBreakdown.reportShow.total}
+                    </span>
+                    <span className="text-xs font-semibold text-slate-600">
+                      {lang === 'bn' ? 'জন রোগী' : 'patients'}
+                    </span>
+                  </div>
+                </button>
+                {filterDoctorNextSerial && (
+                  <div className="px-2.5 py-1.5 rounded-lg bg-white border border-emerald-200 text-right shrink-0">
+                    <p className="text-[10.5px] font-semibold text-slate-500">
+                      {lang === 'bn' ? 'পরবর্তী সিরিয়াল' : 'Next Serial'}
+                    </p>
+                    <p className="text-base font-extrabold text-[#047857] tabular-nums leading-tight">
+                      R-{filterDoctorNextSerial.reportShow}
+                    </p>
+                  </div>
+                )}
               </div>
-              {filterDoctorNextSerial !== null && (
-                <div className="px-3 py-2 rounded-lg bg-[#FFF0E6] border border-[#F26722]/30 text-right">
-                  <p className="text-[11.5px] text-[#F26722]">
-                    {lang === 'bn' ? 'পরবর্তী সিরিয়াল' : 'Next Serial'}
-                  </p>
-                  <p className="text-sm font-bold text-[#5C1F05] tabular-nums whitespace-nowrap">
-                    #{filterDoctorNextSerial.consultation}
-                    <span className="text-slate-400 font-normal mx-1">/</span>
-                    <span className="text-[#047857]">R-{filterDoctorNextSerial.reportShow}</span>
-                  </p>
-                </div>
+
+              <div className="flex flex-wrap items-center gap-3 mt-2.5 text-[11.5px] font-semibold tabular-nums">
+                <span className="text-[#047857]">
+                  {lang === 'bn' ? 'উপস্থিত:' : 'Present:'} {selectedDoctorBreakdown.reportShow.present}
+                </span>
+                <span className="text-[#C9480B]">
+                  {lang === 'bn' ? 'অপেক্ষমাণ:' : 'Waiting:'} {selectedDoctorBreakdown.reportShow.waiting}
+                </span>
+                <span className="text-amber-700">
+                  {lang === 'bn' ? 'অনুপস্থিত:' : 'Absent:'} {selectedDoctorBreakdown.reportShow.absent}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 mt-3.5 pt-3 border-t border-emerald-200/70">
+                <button
+                  type="button"
+                  onClick={() => handleOpenNewSerial('ReportShow')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#047857] hover:bg-[#065F46] text-white text-xs font-bold rounded-lg shadow-xs cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {lang === 'bn'
+                    ? `রিপোর্ট সিরিয়াল দিন${filterDoctorNextSerial ? ` (R-${filterDoctorNextSerial.reportShow})` : ''}`
+                    : `Book Report Serial${filterDoctorNextSerial ? ` (R-${filterDoctorNextSerial.reportShow})` : ''}`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openA4Print('ReportShow')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-emerald-50 text-[#065F46] border border-emerald-300 text-xs font-bold rounded-lg cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5 text-[#047857]" />
+                  {lang === 'bn' ? 'রিপোর্ট সিরিয়াল A4 প্রিন্ট' : 'Print Report A4'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Advance / Any Future Date Serial Booking Bar */}
+          <div className="px-4 sm:px-5 py-3.5 bg-[#FFF8EB]/55 border-t border-orange-200/70 space-y-2.5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-bold text-[#5C1F05] inline-flex items-center gap-1.5 mr-1">
+                  <Calendar className="w-3.5 h-3.5 text-[#F26722]" />
+                  {lang === 'bn'
+                    ? 'পরবর্তী যেকোনো দিনে সিরিয়াল (অগ্রিম বুকিং):'
+                    : 'Book Any Future Date (Advance):'}
+                </span>
+                {(
+                  [
+                    { labelBn: 'আজ', labelEn: 'Today', offset: 0 },
+                    { labelBn: 'আগামীকাল', labelEn: 'Tomorrow', offset: 1 },
+                    { labelBn: '+৭ দিন', labelEn: '+7 Days', offset: 7 },
+                    { labelBn: '+১৪ দিন', labelEn: '+14 Days', offset: 14 },
+                    { labelBn: '+৩০ দিন', labelEn: '+30 Days', offset: 30 },
+                  ] as const
+                ).map((preset) => {
+                  const targetDate = shiftDateString(getDhakaDateString(), preset.offset);
+                  const active = dateFilter === targetDate;
+                  return (
+                    <button
+                      key={preset.offset}
+                      type="button"
+                      onClick={() => setDateFilter(targetDate)}
+                      className={`px-2.5 py-1 rounded-lg text-[11.5px] font-semibold border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#F26722] text-white border-[#C9480B]'
+                          : 'bg-white text-[#7A2B06] border-orange-200 hover:bg-orange-100'
+                      }`}
+                    >
+                      {lang === 'bn' ? preset.labelBn : preset.labelEn}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <input
+                  type="date"
+                  value={dateFilter}
+                  onChange={(e) => setDateFilter(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs bg-white border border-orange-300 rounded-lg tabular-nums font-semibold text-[#5C1F05] focus:outline-none focus:ring-2 focus:ring-[#F26722]/30"
+                  aria-label={lang === 'bn' ? 'অগ্রিম সিরিয়ালের তারিখ বাছুন' : 'Pick any future date'}
+                />
+                <button
+                  type="button"
+                  onClick={() => handleOpenNewSerial('Consultation', dateFilter || getDhakaDateString())}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 bg-[#F26722] hover:bg-[#C9480B] text-white text-xs font-bold rounded-lg cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {lang === 'bn'
+                    ? `${dateFilter ? formatDisplayDate(dateFilter) : 'আজ'} তারিখে সিরিয়াল দিন`
+                    : `Book ${dateFilter ? formatDisplayDate(dateFilter) : 'Today'}`}
+                </button>
+              </div>
+            </div>
+
+            {selectedFilterDoctorNextDates.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11.5px] font-semibold text-slate-600 mr-1">
+                  {lang === 'bn' ? 'আসন্ন চেম্বার তারিখসমূহ:' : 'Upcoming chamber dates:'}
+                </span>
+                {selectedFilterDoctorNextDates.map((dStr) => {
+                  const wk = getWeekdayFromDateString(dStr);
+                  const selected = dateFilter === dStr;
+                  const info = getDoctorDateSerialSummary(selectedFilterDoctor.doctorId, dStr);
+                  const check = doesDoctorSitOnDate(selectedFilterDoctor, dStr);
+                  return (
+                    <button
+                      key={dStr}
+                      type="button"
+                      onClick={() => setDateFilter(dStr)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-semibold border tabular-nums transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-[#5C1F05] text-white border-[#5C1F05]'
+                          : check.reason === 'extra_date'
+                          ? 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-orange-300 hover:bg-orange-50'
+                      }`}
+                    >
+                      <span>
+                        {formatDisplayDate(dStr)} ({lang === 'bn' ? DAY_LABELS_BN[wk.key] : wk.key})
+                      </span>
+                      {(info.consultation > 0 || info.reportShow > 0) && (
+                        <span
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                            selected
+                              ? 'bg-white/20 text-white'
+                              : 'bg-orange-50 text-[#C9480B] border border-orange-200'
+                          }`}
+                        >
+                          {info.consultation}
+                          {info.reportShow > 0 ? `/R${info.reportShow}` : ''}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {selectedFilterDoctorUpcomingBookings.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-orange-200/60">
+                <span className="text-[11.5px] font-semibold text-[#7A2B06] mr-1">
+                  {lang === 'bn' ? 'আগেই সিরিয়াল বুক আছে:' : 'Dates with active bookings:'}
+                </span>
+                {selectedFilterDoctorUpcomingBookings.map((entry) => {
+                  const selected = dateFilter === entry.date;
+                  return (
+                    <button
+                      key={entry.date}
+                      type="button"
+                      onClick={() => setDateFilter(entry.date)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[11px] font-semibold border tabular-nums cursor-pointer ${
+                        selected
+                          ? 'bg-[#F26722] text-white border-[#C9480B]'
+                          : 'bg-white text-[#5C1F05] border-orange-200 hover:bg-orange-50'
+                      }`}
+                    >
+                      {formatDisplayDate(entry.date)} ·{' '}
+                      {lang === 'bn'
+                        ? `রোগী ${entry.consultation} / রিপোর্ট ${entry.reportShow}`
+                        : `C:${entry.consultation} / R:${entry.reportShow}`}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Combined A4 Print & Quick Reset Strip */}
+          <div className="px-4 sm:px-5 py-3 bg-slate-50/80 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-slate-600">
+              {lang === 'bn'
+                ? 'রোগী দেখানো বা রিপোর্ট দেখানোর কার্ডে ক্লিক করে তালিকা ফিল্টার করতে পারবেন অথবা সরাসরি A4 প্রিন্ট নিতে পারবেন।'
+                : 'Click either card to filter that list or print directly on A4 paper.'}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openA4Print('ALL')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-[#5C1F05] hover:bg-[#7A2B06] text-white text-xs font-bold rounded-lg cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                {lang === 'bn' ? 'উভয় তালিকা একসাথে A4 প্রিন্ট' : 'Print Both Lists (A4)'}
+              </button>
+              {serialTypeFilter !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setSerialTypeFilter('ALL')}
+                  className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-semibold rounded-lg cursor-pointer"
+                >
+                  {lang === 'bn' ? 'উভয় তালিকা দেখান' : 'Show Both'}
+                </button>
               )}
               <button
                 type="button"
-                onClick={handleOpenNewSerial}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-[#F26722] hover:bg-[#F26722] text-white text-xs font-semibold rounded-lg"
+                onClick={() => {
+                  setDoctorFilter('ALL');
+                  setDepartmentFilter('ALL');
+                }}
+                className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-semibold rounded-lg cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" />
-                {lang === 'bn' ? 'এই ডাক্তারের সিরিয়াল দিন' : 'Book Serial'}
+                {lang === 'bn' ? 'সব ডাক্তার' : 'All Doctors'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Attendance Summary Bar */}
-      <div className="no-print grid grid-cols-2 sm:grid-cols-5 gap-3">
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-xs text-slate-500">{lang === 'bn' ? 'মোট সিরিয়াল' : 'Total Booked'}</p>
-          <p className="text-xl font-bold tabular-nums text-slate-900 mt-1">{summary.total}</p>
-          <p className="text-[11.5px] text-slate-500 mt-0.5 tabular-nums">
-            {lang === 'bn'
-              ? `রোগী: ${summary.consultationCount} · রিপোর্ট: ${summary.reportShowCount}`
-              : `Consult: ${summary.consultationCount} · Report: ${summary.reportShowCount}`}
-          </p>
+      {/* Attendance Summary Bar (shown when viewing all doctors or while booking/editing) */}
+      {(!selectedFilterDoctor || showForm || editingApt) && (
+        <div className="no-print grid grid-cols-2 sm:grid-cols-5 gap-3">
+          <div className="bg-white border border-slate-200 rounded-xl p-3.5">
+            <p className="text-xs text-slate-500">{lang === 'bn' ? 'মোট সিরিয়াল' : 'Total Booked'}</p>
+            <p className="text-xl font-bold tabular-nums text-slate-900 mt-1">{summary.total}</p>
+            <p className="text-[11.5px] text-slate-500 mt-0.5 tabular-nums">
+              {lang === 'bn'
+                ? `রোগী: ${summary.consultationCount} · রিপোর্ট: ${summary.reportShowCount}`
+                : `Consult: ${summary.consultationCount} · Report: ${summary.reportShowCount}`}
+            </p>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-xl p-3.5">
+            <p className="text-xs text-slate-500">{lang === 'bn' ? 'প্রকৃত উপস্থিত' : 'Actual Present'}</p>
+            <p className="text-xl font-bold tabular-nums text-[#047857] mt-1">{summary.actualPresent}</p>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-xl p-3.5">
+            <p className="text-xs text-slate-500">{lang === 'bn' ? 'অনুপস্থিত' : 'Absent'}</p>
+            <p className="text-xl font-bold tabular-nums text-amber-700 mt-1">{summary.absent}</p>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-xl p-3.5">
+            <p className="text-xs text-slate-500">{lang === 'bn' ? 'অপেক্ষমাণ' : 'Waiting'}</p>
+            <p className="text-xl font-bold tabular-nums text-[#F26722] mt-1">{summary.waiting}</p>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-xl p-3.5">
+            <p className="text-xs text-slate-500">{lang === 'bn' ? 'প্রকৃত ফি সংগ্রহ' : 'Actual Fees'}</p>
+            <p className="text-xl font-bold tabular-nums text-slate-900 mt-1">{formatBDT(summary.totalFees, lang)}</p>
+          </div>
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-xs text-slate-500">{lang === 'bn' ? 'প্রকৃত উপস্থিত' : 'Actual Present'}</p>
-          <p className="text-xl font-bold tabular-nums text-[#047857] mt-1">{summary.actualPresent}</p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-xs text-slate-500">{lang === 'bn' ? 'অনুপস্থিত' : 'Absent'}</p>
-          <p className="text-xl font-bold tabular-nums text-amber-700 mt-1">{summary.absent}</p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-xs text-slate-500">{lang === 'bn' ? 'অপেক্ষমাণ' : 'Waiting'}</p>
-          <p className="text-xl font-bold tabular-nums text-[#F26722] mt-1">{summary.waiting}</p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-xs text-slate-500">{lang === 'bn' ? 'প্রকৃত ফি সংগ্রহ' : 'Actual Fees'}</p>
-          <p className="text-xl font-bold tabular-nums text-slate-900 mt-1">{formatBDT(summary.totalFees, lang)}</p>
-        </div>
-      </div>
+      )}
 
       {/* Edit Appointment Form */}
       {editingApt && (
@@ -1451,7 +2075,8 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                {lang === 'bn' ? 'অ্যাপয়েন্টমেন্ট সম্পাদনা' : 'Edit Appointment'} · #{editingApt.serialNumber}
+                {lang === 'bn' ? 'অ্যাপয়েন্টমেন্ট সম্পাদনা' : 'Edit Appointment'} ·{' '}
+                {formatSerialCode(editingApt.serialNumber, editingApt.serialType)}
               </h3>
               <p className="text-xs text-slate-500">
                 {editingApt.patientName} ({editingApt.patientMobile}) · {editingApt.doctorName} · {formatDisplayDate(editingApt.date)}
@@ -1792,9 +2417,41 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
             )}
           </div>
 
-          {/* Weekday Picker + Upcoming Dates for Flexible Booking */}
+          {/* Quick Future Date Shortcuts + Weekday Picker + Upcoming Dates for Flexible Advance Booking */}
           <div className="bg-orange-50/40 border border-orange-200/80 rounded-xl p-3 space-y-2">
             <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11.5px] font-bold text-[#7A2B06] mr-1">
+                {lang === 'bn' ? 'দ্রুত তারিখ বাছাই:' : 'Quick date:'}
+              </span>
+              {(
+                [
+                  { labelBn: 'আজ', labelEn: 'Today', offset: 0 },
+                  { labelBn: 'আগামীকাল', labelEn: 'Tomorrow', offset: 1 },
+                  { labelBn: '+২ দিন', labelEn: '+2 Days', offset: 2 },
+                  { labelBn: '+৭ দিন', labelEn: '+7 Days', offset: 7 },
+                  { labelBn: '+১৪ দিন', labelEn: '+14 Days', offset: 14 },
+                  { labelBn: '+১ মাস', labelEn: '+1 Month', offset: 30 },
+                ] as const
+              ).map((preset) => {
+                const dStr = shiftDateString(getDhakaDateString(), preset.offset);
+                const active = form.date === dStr;
+                return (
+                  <button
+                    key={preset.offset}
+                    type="button"
+                    onClick={() => setForm((prev) => ({ ...prev, date: dStr }))}
+                    className={`px-2.5 py-1 rounded-lg text-[11.5px] font-semibold border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#5C1F05] text-white border-[#5C1F05]'
+                        : 'bg-white text-[#7A2B06] border-orange-200 hover:bg-orange-100'
+                    }`}
+                  >
+                    {lang === 'bn' ? preset.labelBn : preset.labelEn}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-200/50">
               <span className="text-[11.5px] font-bold text-[#7A2B06] mr-1">
                 {lang === 'bn' ? 'পছন্দের বার বাছাই করুন:' : 'Pick by weekday:'}
               </span>
@@ -2163,34 +2820,83 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 shrink-0">
-                    <div className="bg-white border border-[#F26722]/30 rounded-lg px-3 py-1.5 text-center">
-                      <p className="text-[11.5px] text-slate-600">
-                        {lang === 'bn' ? 'রোগী দেখানো' : 'Next Consult'}
-                      </p>
-                      <p className="text-sm font-bold text-[#F26722] tabular-nums">
-                        #{formDoctorDateStats.nextConsultationSerial}
-                      </p>
+                  <div className="space-y-2 shrink-0">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div className="bg-white border border-[#F26722]/30 rounded-lg px-3 py-1.5 text-center">
+                        <p className="text-[11px] text-slate-600">
+                          {lang === 'bn' ? 'রোগী দেখানো' : 'Consult'}
+                        </p>
+                        <p className="text-sm font-bold text-[#F26722] tabular-nums">
+                          {formDoctorDateStats.consultationCount}
+                          <span className="block text-[10px] font-semibold text-slate-500">
+                            {lang === 'bn' ? `পরবর্তী #${formDoctorDateStats.nextConsultationSerial}` : `Next #${formDoctorDateStats.nextConsultationSerial}`}
+                          </span>
+                        </p>
+                      </div>
+                      <div className="bg-white border border-emerald-200 rounded-lg px-3 py-1.5 text-center">
+                        <p className="text-[11px] text-slate-600">
+                          {lang === 'bn' ? 'রিপোর্ট দেখানো' : 'Report'}
+                        </p>
+                        <p className="text-sm font-bold text-[#047857] tabular-nums">
+                          {formDoctorDateStats.reportShowCount}
+                          <span className="block text-[10px] font-semibold text-slate-500">
+                            {lang === 'bn' ? `পরবর্তী R-${formDoctorDateStats.nextReportSerial}` : `Next R-${formDoctorDateStats.nextReportSerial}`}
+                          </span>
+                        </p>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-center">
+                        <p className="text-[11px] text-slate-600">{lang === 'bn' ? 'মোট বুকড' : 'Booked'}</p>
+                        <p className="text-sm font-bold text-slate-900 tabular-nums">
+                          {formDoctorDateStats.total}
+                        </p>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-center">
+                        <p className="text-[11px] text-slate-600">{lang === 'bn' ? 'উপস্থিত' : 'Present'}</p>
+                        <p className="text-sm font-bold text-[#047857] tabular-nums">
+                          {formDoctorDateStats.present}
+                        </p>
+                      </div>
                     </div>
-                    <div className="bg-white border border-emerald-200 rounded-lg px-3 py-1.5 text-center">
-                      <p className="text-[11.5px] text-slate-600">
-                        {lang === 'bn' ? 'রিপোর্ট দেখানো' : 'Next Report'}
-                      </p>
-                      <p className="text-sm font-bold text-[#047857] tabular-nums">
-                        R-{formDoctorDateStats.nextReportSerial}
-                      </p>
-                    </div>
-                    <div className="bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-center">
-                      <p className="text-[11.5px] text-slate-600">{lang === 'bn' ? 'মোট বুকড' : 'Booked'}</p>
-                      <p className="text-sm font-bold text-slate-900 tabular-nums">
-                        {formDoctorDateStats.total}
-                      </p>
-                    </div>
-                    <div className="bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-center">
-                      <p className="text-[11.5px] text-slate-600">{lang === 'bn' ? 'উপস্থিত' : 'Present'}</p>
-                      <p className="text-sm font-bold text-[#047857] tabular-nums">
-                        {formDoctorDateStats.present}
-                      </p>
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDateFilter(form.date);
+                          setDoctorFilter(selectedFormDoctor.doctorId);
+                          setDepartmentFilter(getDoctorDept(selectedFormDoctor.specialty));
+                          openA4Print('Consultation');
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white border border-[#F26722]/40 text-[#5C1F05] hover:bg-orange-50 text-[11px] font-bold cursor-pointer"
+                      >
+                        <Printer className="w-3 h-3 text-[#F26722]" />
+                        {lang === 'bn' ? 'রোগী A4' : 'Consult A4'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDateFilter(form.date);
+                          setDoctorFilter(selectedFormDoctor.doctorId);
+                          setDepartmentFilter(getDoctorDept(selectedFormDoctor.specialty));
+                          openA4Print('ReportShow');
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white border border-emerald-300 text-[#065F46] hover:bg-emerald-50 text-[11px] font-bold cursor-pointer"
+                      >
+                        <Printer className="w-3 h-3 text-[#047857]" />
+                        {lang === 'bn' ? 'রিপোর্ট A4' : 'Report A4'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDateFilter(form.date);
+                          setDoctorFilter(selectedFormDoctor.doctorId);
+                          setDepartmentFilter(getDoctorDept(selectedFormDoctor.specialty));
+                          openA4Print('ALL');
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#5C1F05] text-white hover:bg-[#7A2B06] text-[11px] font-bold cursor-pointer"
+                      >
+                        <Printer className="w-3 h-3" />
+                        {lang === 'bn' ? 'উভয় A4' : 'Both A4'}
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -2226,41 +2932,66 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                   )}
                 </div>
 
+                {selectedFormDoctorNextDates.length > 0 && (
+                  <div className="pt-2 border-t border-[#F26722]/15 space-y-1.5">
+                    <p className="text-[11.5px] font-bold text-[#5C1F05]">
+                      {lang === 'bn'
+                        ? `${selectedFormDoctor.name}-এর পরবর্তী চেম্বার তারিখ (যেকোনো দিন বাছাই করুন, অথবা উপরের ক্যালেন্ডার থেকে পছন্দমতো তারিখ দিন):`
+                        : `Upcoming chamber dates for ${selectedFormDoctor.name} (click any date or use calendar above):`}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {selectedFormDoctorNextDates.map((dStr) => {
+                        const wk = getWeekdayFromDateString(dStr);
+                        const selected = form.date === dStr;
+                        const info = getDoctorDateSerialSummary(selectedFormDoctor.doctorId, dStr);
+                        const check = doesDoctorSitOnDate(selectedFormDoctor, dStr);
+                        return (
+                          <button
+                            key={dStr}
+                            type="button"
+                            onClick={() => setForm((prev) => ({ ...prev, date: dStr }))}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11.5px] font-bold tabular-nums transition-colors cursor-pointer ${
+                              selected
+                                ? 'bg-[#F26722] text-white border-[#C9480B]'
+                                : check.reason === 'extra_date'
+                                ? 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                                : 'bg-white text-[#7A2B06] border-orange-200 hover:bg-orange-100'
+                            }`}
+                          >
+                            <span>
+                              {formatDisplayDate(dStr)} ({lang === 'bn' ? DAY_LABELS_BN[wk.key] : wk.key})
+                            </span>
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
+                                selected
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-orange-50 text-[#C9480B]'
+                              }`}
+                            >
+                              #{info.nextConsultation}/R-{info.nextReportShow}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {isFormDoctorSitting === false && (
-                  <div className="text-xs font-medium text-[#7A2B06] bg-amber-100 border border-amber-300 rounded-lg px-3 py-2.5 space-y-2">
+                  <div className="text-xs font-medium text-[#7A2B06] bg-amber-100 border border-amber-300 rounded-lg px-3 py-2.5">
                     <p>
                       {formDoctorDateCheck?.reason === 'unavailable_date'
                         ? lang === 'bn'
-                          ? `সতর্কতা: ${selectedFormDoctor.name} এই তারিখে / সপ্তাহে বন্ধ (ছুটিতে) হিসেবে চিহ্নিত আছেন। তবুও চাইলে বিশেষ প্রয়োজনে সিরিয়াল নিতে পারবেন।`
-                          : `Warning: ${selectedFormDoctor.name} is marked unavailable / off on this date. You may still proceed if needed.`
+                          ? `সতর্কতা: ${selectedFormDoctor.name} এই তারিখে বন্ধ (ছুটিতে) হিসেবে চিহ্নিত আছেন। তবুও চাইলে অগ্রিম বা বিশেষ প্রয়োজনে এই তারিখে সিরিয়াল সংরক্ষণ করতে পারবেন।`
+                          : `Warning: ${selectedFormDoctor.name} is marked unavailable / off on this date. You may still book if needed.`
                         : formDoctorDateCheck?.reason === 'wrong_week' && formDoctorDateCheck.ruleLabelBn
                         ? lang === 'bn'
-                          ? `নোট: নির্বাচিত তারিখটি মাসের ${formDoctorDateCheck.occurrenceBn} শুক্রবার। ${selectedFormDoctor.name} বসেন ${formDoctorDateCheck.ruleLabelBn}। তবুও চাইলে এই তারিখে সিরিয়াল সংরক্ষণ করতে পারবেন।`
-                          : `Note: Selected Friday is the ${formDoctorDateCheck.occurrenceBn} Friday of the month. This doctor visits on ${formDoctorDateCheck.ruleLabelBn}. You may still proceed if needed.`
+                          ? `নোট: নির্বাচিত তারিখটি মাসের ${formDoctorDateCheck.occurrenceBn} শুক্রবার। ${selectedFormDoctor.name} বসেন ${formDoctorDateCheck.ruleLabelBn}। তবুও চাইলে এই তারিখে অগ্রিম সিরিয়াল সংরক্ষণ করতে পারবেন।`
+                          : `Note: Selected Friday is the ${formDoctorDateCheck.occurrenceBn} Friday of the month. This doctor visits on ${formDoctorDateCheck.ruleLabelBn}. You may still book if needed.`
                         : lang === 'bn'
-                        ? `নোট: নির্বাচিত ${formWeekday?.labelBn || ''} তারিখে এই ডাক্তারের নিয়মিত চেম্বার নেই (${formatChamberDays(selectedFormDoctor.chamberDays)})। তবুও চাইলে এই তারিখে সিরিয়াল সংরক্ষণ করতে পারবেন।`
-                        : `Note: This doctor is not normally scheduled on ${formWeekday?.labelEn || 'this weekday'} (${formatChamberDays(selectedFormDoctor.chamberDays)}). You may still proceed if needed.`}
+                        ? `নোট: নির্বাচিত ${formWeekday?.labelBn || ''} তারিখে এই ডাক্তারের নিয়মিত চেম্বার নেই (${formatChamberDays(selectedFormDoctor.chamberDays)})। তবুও চাইলে অগ্রিম বুকিং হিসেবে এই তারিখেই সিরিয়াল সংরক্ষণ করতে পারবেন।`
+                        : `Note: This doctor is not normally scheduled on ${formWeekday?.labelEn || 'this weekday'} (${formatChamberDays(selectedFormDoctor.chamberDays)}). You may still book an advance serial for this date.`}
                     </p>
-                    {selectedFormDoctorNextDates.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11.5px] font-semibold">
-                          {lang === 'bn' ? 'পরবর্তী চেম্বার তারিখ:' : 'Next chamber dates:'}
-                        </span>
-                        {selectedFormDoctorNextDates.map((dStr) => {
-                          const wk = getWeekdayFromDateString(dStr);
-                          return (
-                            <button
-                              key={dStr}
-                              type="button"
-                              onClick={() => setForm((prev) => ({ ...prev, date: dStr }))}
-                              className="px-2 py-0.5 rounded bg-white border border-amber-400 text-[#7A2B06] text-[11.5px] font-bold hover:bg-amber-50 tabular-nums cursor-pointer"
-                            >
-                              {formatDisplayDate(dStr)} ({lang === 'bn' ? DAY_LABELS_BN[wk.key] : wk.key})
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
                   </div>
                 )}
               </div>
@@ -2579,14 +3310,34 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-[#F26722] hover:bg-[#C9480B] text-white text-xs font-bold rounded-lg shadow-xs cursor-pointer"
-            >
-              <Printer className="w-4 h-4" />
-              {lang === 'bn' ? 'A4 প্রিন্ট / PDF সংরক্ষণ' : 'Print / Save A4 PDF'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {statusFilter !== 'ALL' && (
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('ALL')}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-amber-300 bg-amber-50 text-[#7A2B06] hover:bg-amber-100 cursor-pointer"
+                >
+                  {lang === 'bn'
+                    ? `ফিল্টার: ${t.statuses[statusFilter]} · সকল দেখান`
+                    : `Filter: ${t.statuses[statusFilter]} · Show All`}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setPrintPreview(false)}
+                className="px-3 py-2 rounded-lg text-xs font-semibold border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                {lang === 'bn' ? 'তালিকায় ফিরুন' : 'Back to List'}
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-[#F26722] hover:bg-[#C9480B] text-white text-xs font-bold rounded-lg shadow-xs cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                {lang === 'bn' ? 'A4 প্রিন্ট / PDF সংরক্ষণ' : 'Print / Save A4 PDF'}
+              </button>
+            </div>
           </div>
 
           <PrintReportLayout
@@ -2627,9 +3378,19 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                     <p className="text-slate-700">
                       {[
                         selectedFilterDoctor.degree,
+                        selectedFilterDoctor.designation,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                    <p className="text-slate-700 tabular-nums">
+                      {[
+                        `${lang === 'bn' ? 'বার:' : 'Days:'} ${formatChamberDays(selectedFilterDoctor.chamberDays)}`,
                         selectedFilterDoctor.chamberStartTime && selectedFilterDoctor.chamberEndTime
                           ? `${formatDisplayTime12h(selectedFilterDoctor.chamberStartTime)} – ${formatDisplayTime12h(selectedFilterDoctor.chamberEndTime)}`
                           : '',
+                        `${lang === 'bn' ? 'ফি:' : 'Fee:'} ${formatBDT(selectedFilterDoctor.appointmentFee, lang)}`,
+                        selectedFilterDoctor.mobile ? `${lang === 'bn' ? 'মোবাইল:' : 'Mob:'} ${selectedFilterDoctor.mobile}` : '',
                         selectedFilterDoctor.notes ? `${lang === 'bn' ? 'রুম:' : 'Room:'} ${selectedFilterDoctor.notes}` : '',
                       ]
                         .filter(Boolean)
@@ -2903,14 +3664,16 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
             </div>
           </PrintReportLayout>
         </div>
-      ) : (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      ) : (() => {
+        const renderAppointmentTable = (rows: Appointment[], emptyLabel: string) => (
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
                   <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'সিরিয়াল ও ধরন' : 'Serial & Type'}</th>
-                  <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'ডাক্তার' : 'Doctor'}</th>
+                  {!selectedFilterDoctor && (
+                    <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'ডাক্তার' : 'Doctor'}</th>
+                  )}
                   <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'রোগী' : 'Patient'}</th>
                   <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'উৎস / পিসি / স্টাফ' : 'Source / Staff'}</th>
                   <th className="py-3 px-4 font-semibold text-right">{lang === 'bn' ? 'ফি' : 'Fee'}</th>
@@ -2919,7 +3682,7 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredAppointments.map((apt) => {
+                {rows.map((apt) => {
                   const aptDocId = getAppointmentDocId(apt);
                   const isReportShow = normalizeSerialType(apt.serialType) === 'ReportShow';
                   return (
@@ -2942,13 +3705,28 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                           {apt.appointmentId}
                         </p>
                       </td>
-                      <td className="py-3 px-4">
-                        <p className="font-medium text-slate-900">{apt.doctorName}</p>
-                        <p className="text-xs text-slate-500 tabular-nums">{formatDisplayDate(apt.date)}</p>
-                      </td>
+                      {!selectedFilterDoctor && (
+                        <td className="py-3 px-4">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDoctorFilter(apt.doctorId);
+                              const matched = doctors.find((d) => d.doctorId === apt.doctorId);
+                              if (matched) setDepartmentFilter(getDoctorDept(matched.specialty));
+                            }}
+                            className="font-medium text-slate-900 hover:text-[#F26722] hover:underline text-left cursor-pointer"
+                          >
+                            {apt.doctorName}
+                          </button>
+                          <p className="text-xs text-slate-500 tabular-nums">{formatDisplayDate(apt.date)}</p>
+                        </td>
+                      )}
                       <td className="py-3 px-4">
                         <p className="font-semibold text-slate-900">{apt.patientName}</p>
                         <p className="text-xs text-slate-500 tabular-nums">{apt.patientMobile} · {apt.patientId}</p>
+                        {apt.patientAddress && (
+                          <p className="text-[11.5px] text-slate-500">{apt.patientAddress}</p>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-600 space-y-0.5">
                         <p className="font-medium text-slate-700">{getReferralSourceLabel(apt.referralSource, lang)}</p>
@@ -2969,7 +3747,7 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                           </p>
                         )}
                         {apt.marketingPersonName && (
-                          <p className="text-[11.5px] text-slate-500">
+                          <p className="text-[11px] text-slate-500">
                             {lang === 'bn' ? 'মার্কেটিং:' : 'Mkt:'} {apt.marketingPersonName}
                           </p>
                         )}
@@ -3111,18 +3889,108 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                     </tr>
                   );
                 })}
-                {filteredAppointments.length === 0 && (
+                {rows.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="py-10 text-center text-sm text-slate-500">
-                      {t.common.noRecords}
+                    <td colSpan={selectedFilterDoctor ? 6 : 7} className="py-8 text-center text-sm text-slate-500">
+                      {emptyLabel}
                     </td>
                   </tr>
                 )}
               </tbody>
             </table>
           </div>
-        </div>
-      )}
+        );
+
+        if (selectedFilterDoctor && serialTypeFilter === 'ALL') {
+          return (
+            <div className="space-y-4">
+              {/* Section 1: Patient Consultation List */}
+              <div className="bg-white border border-orange-200/80 rounded-xl overflow-hidden">
+                <div className="px-4 py-3 bg-[#FFF8EB] border-b border-orange-200/70 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ClipboardList className="w-4 h-4 text-[#F26722]" />
+                    <h4 className="text-sm font-bold text-[#5C1F05]">
+                      {lang === 'bn' ? '১. রোগী দেখানো সিরিয়াল তালিকা' : '1. Patient Consultation Serial List'}
+                    </h4>
+                    <span className="text-xs font-bold px-2 py-0.5 rounded bg-white border border-orange-200 text-[#C9480B] tabular-nums">
+                      {filteredConsultationAppointments.length}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenNewSerial('Consultation')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#F26722] hover:bg-[#C9480B] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      {lang === 'bn' ? 'রোগী সিরিয়াল দিন' : 'Add Consultation'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openA4Print('Consultation')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white hover:bg-orange-50 text-[#5C1F05] border border-[#F26722]/35 text-xs font-semibold rounded-lg cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-[#F26722]" />
+                      {lang === 'bn' ? 'A4 প্রিন্ট' : 'Print A4'}
+                    </button>
+                  </div>
+                </div>
+                {renderAppointmentTable(
+                  filteredConsultationAppointments,
+                  lang === 'bn'
+                    ? 'এই ডাক্তারের কোনো রোগী দেখানো সিরিয়াল নেই'
+                    : 'No consultation serials for this doctor'
+                )}
+              </div>
+
+              {/* Section 2: Report Showing List */}
+              <div className="bg-white border border-emerald-200/80 rounded-xl overflow-hidden">
+                <div className="px-4 py-3 bg-emerald-50/70 border-b border-emerald-200/70 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-[#047857]" />
+                    <h4 className="text-sm font-bold text-[#065F46]">
+                      {lang === 'bn' ? '২. রিপোর্ট দেখানো সিরিয়াল তালিকা' : '2. Report Showing Serial List'}
+                    </h4>
+                    <span className="text-xs font-bold px-2 py-0.5 rounded bg-white border border-emerald-200 text-[#047857] tabular-nums">
+                      {filteredReportShowAppointments.length}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenNewSerial('ReportShow')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#047857] hover:bg-[#065F46] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      {lang === 'bn' ? 'রিপোর্ট সিরিয়াল দিন' : 'Add Report Serial'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openA4Print('ReportShow')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white hover:bg-emerald-50 text-[#065F46] border border-emerald-300 text-xs font-semibold rounded-lg cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-[#047857]" />
+                      {lang === 'bn' ? 'A4 প্রিন্ট' : 'Print A4'}
+                    </button>
+                  </div>
+                </div>
+                {renderAppointmentTable(
+                  filteredReportShowAppointments,
+                  lang === 'bn'
+                    ? 'এই ডাক্তারের কোনো রিপোর্ট দেখানো সিরিয়াল নেই'
+                    : 'No report showing serials for this doctor'
+                )}
+              </div>
+            </div>
+          );
+        }
+
+        return (
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            {renderAppointmentTable(filteredAppointments, t.common.noRecords)}
+          </div>
+        );
+      })()}
     </div>
   );
 }
