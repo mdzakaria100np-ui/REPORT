@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   Banknote,
+  BarChart3,
   Bell,
   BookOpen,
   Building2,
@@ -37,6 +38,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useConfirm } from '../context/ConfirmContext';
 import { useHospitalData } from '../context/HospitalDataContext';
 import { TRANSLATIONS } from '../i18n/translations';
 import {
@@ -78,6 +80,7 @@ import {
 } from '../services/firestoreService';
 import { HospitalLogo } from '../components/HospitalLogo';
 import { PrintReportLayout } from '../components/PrintReportLayout';
+import { DateInput } from '../components/DateInput';
 import { AnimatedNumber } from '../components/AnimatedNumber';
 import {
   CHAMBER_DAY_ORDER,
@@ -169,6 +172,7 @@ interface DashboardPageProps {
 
 export function DashboardPage({ onNavigate, onToast }: DashboardPageProps) {
   const { lang, hasPermission, userAccount, demoMode, settings } = useAuth();
+  const confirm = useConfirm();
   const {
     appointments,
     reportEntries,
@@ -795,6 +799,17 @@ export function DashboardPage({ onNavigate, onToast }: DashboardPageProps) {
   };
 
   const handleArchiveNotice = async (notice: DailyNotice) => {
+    const ok = await confirm({
+      title: lang === 'bn' ? 'নোটিশ সরানোর সতর্কতা' : 'Confirm Archive Notice',
+      message:
+        lang === 'bn'
+          ? `আপনি কি "${notice.title}" নোটিশটি মুছে/আর্কাইভ করে দিতে চান?`
+          : `Are you sure you want to archive the notice "${notice.title}"?`,
+      confirmText: lang === 'bn' ? 'হ্যাঁ, সরান' : 'Yes, Archive',
+      cancelText: lang === 'bn' ? 'না, থাকুক' : 'No, Keep',
+      variant: 'danger',
+    });
+    if (!ok) return;
     setBusyAction(`ntc_arc_${notice.noticeId}`);
     try {
       if (demoMode) {
@@ -1211,8 +1226,7 @@ export function DashboardPage({ onNavigate, onToast }: DashboardPageProps) {
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
-                <input
-                  type="date"
+                <DateInput
                   value={selectedDate}
                   onChange={(e) => setSelectedDate(e.target.value)}
                   className="px-3 py-2 text-sm border border-slate-300 rounded-xl bg-orange-50/35 focus:bg-white tabular-nums focus:outline-none focus:ring-2 focus:ring-[#F26722]"
@@ -1266,6 +1280,110 @@ export function DashboardPage({ onNavigate, onToast }: DashboardPageProps) {
             )}
           </div>
         </div>
+
+        {/* Counter Quick Action Bar (Top Daily Workflow Shortcuts) */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {hasPermission('appointments') && (
+            <button
+              type="button"
+              onClick={() => onNavigate('appointments')}
+              className="group flex items-center gap-3 p-3.5 rounded-2xl bg-white border border-orange-200/90 hover:border-[#F26722] hover:bg-orange-50/50 shadow-2xs text-left transition-colors cursor-pointer"
+            >
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#F26722] to-[#F7941D] text-white flex items-center justify-center shrink-0">
+                <CalendarPlus className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-[#5C1F05] truncate">
+                  {lang === 'bn' ? 'নতুন সিরিয়াল দিন' : 'New Serial'}
+                </p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {lang === 'bn' ? 'রোগী ও রিপোর্ট বুকিং' : 'Book patient or report'}
+                </p>
+              </div>
+            </button>
+          )}
+          {hasPermission('report_entry') && (
+            <button
+              type="button"
+              onClick={() => onNavigate('report_entry')}
+              className="group flex items-center gap-3 p-3.5 rounded-2xl bg-white border border-orange-200/90 hover:border-[#F26722] hover:bg-orange-50/50 shadow-2xs text-left transition-colors cursor-pointer"
+            >
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#C9480B] to-[#F7941D] text-white flex items-center justify-center shrink-0">
+                <BookOpen className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-[#5C1F05] truncate">
+                  {lang === 'bn' ? 'রিপোর্ট এন্ট্রি' : 'Report Entry'}
+                </p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {lang === 'bn' ? 'দৈনিক রিপোর্ট রেজিস্টার' : 'Daily entry register'}
+                </p>
+              </div>
+            </button>
+          )}
+          {hasPermission('report_delivery') && (
+            <button
+              type="button"
+              onClick={() => onNavigate('report_delivery')}
+              className="group relative flex items-center gap-3 p-3.5 rounded-2xl bg-white border border-amber-300/90 hover:border-[#F26722] hover:bg-amber-50/50 shadow-2xs text-left transition-colors cursor-pointer"
+            >
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#F7941D] to-[#D97B0C] text-[#1F0A03] flex items-center justify-center shrink-0">
+                <FileCheck2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-bold text-[#5C1F05] truncate">
+                  {lang === 'bn' ? 'রিপোর্ট ডেলিভারি' : 'Report Delivery'}
+                </p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {lang === 'bn' ? 'কাউন্টার ডেলিভারি' : 'Delivery counter'}
+                </p>
+              </div>
+              {stats.pendingDeliveries > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-xs font-extrabold tabular-nums shrink-0">
+                  {stats.pendingDeliveries}
+                </span>
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onNavigate('serial_summary')}
+            className="group flex items-center gap-3 p-3.5 rounded-2xl bg-white border border-orange-200/90 hover:border-[#F26722] hover:bg-orange-50/50 shadow-2xs text-left transition-colors cursor-pointer"
+          >
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#9A3406] to-[#F26722] text-white flex items-center justify-center shrink-0">
+              <BarChart3 className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-[#5C1F05] truncate">
+                {lang === 'bn' ? 'সিরিয়াল সামারি' : 'Serial Summary'}
+              </p>
+              <p className="text-[11px] text-slate-500 truncate">
+                {lang === 'bn' ? 'ডাক্তার ও রেফারেল হিসাব' : 'Doctor & source report'}
+              </p>
+            </div>
+          </button>
+        </div>
+
+        {/* Pending Report Deliveries Alert Banner */}
+        {stats.pendingDeliveries > 0 && hasPermission('report_delivery') && (
+          <div className="bg-amber-50 border border-amber-300 rounded-2xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 text-[#7A2B06]">
+              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+              <p className="text-xs sm:text-sm font-semibold">
+                {lang === 'bn'
+                  ? `সতর্কতা: বর্তমানে ${stats.pendingDeliveries}টি রিপোর্ট ডেলিভারি বাকি আছে।`
+                  : `Reminder: ${stats.pendingDeliveries} report delivery item(s) are currently pending.`}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('report_delivery')}
+              className="px-3.5 py-1.5 rounded-lg bg-[#F26722] hover:bg-[#C9480B] text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {lang === 'bn' ? 'এখনই দেখুন →' : 'Open Counter →'}
+            </button>
+          </div>
+        )}
 
         {/* Live Quick Search Results */}
         {quickSearch.trim() && (

@@ -1,6 +1,7 @@
 import { FormEvent, useMemo, useState } from 'react';
 import { Archive, BarChart2, Edit2, FileSpreadsheet, Plus, Power, Printer, Search } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useConfirm } from '../context/ConfirmContext';
 import { useHospitalData } from '../context/HospitalDataContext';
 import { TRANSLATIONS } from '../i18n/translations';
 import { MarketingPerson } from '../types/hospital';
@@ -8,6 +9,8 @@ import { saveMarketingPerson, softArchiveRecord } from '../services/firestoreSer
 import { formatDisplayDate, generateRecordId, getDhakaDateString, isValidBdPhone } from '../utils/timezone';
 import { exportToExcel } from '../utils/exportUtils';
 import { PrintReportLayout } from '../components/PrintReportLayout';
+import { DateInput } from '../components/DateInput';
+import { formatMonthLabel, MonthInput } from '../components/MonthInput';
 import {
   computeMarketingPerformance,
   deduplicateReferrals,
@@ -22,6 +25,7 @@ interface MarketingPageProps {
 
 export function MarketingPage({ onToast }: MarketingPageProps) {
   const { lang, userAccount, demoMode, isSuperAdmin, settings } = useAuth();
+  const confirm = useConfirm();
   const { marketingPersons, referrals, appointments, refreshAll, setDemoStore } = useHospitalData();
   const t = TRANSLATIONS[lang];
 
@@ -221,6 +225,20 @@ export function MarketingPage({ onToast }: MarketingPageProps) {
   };
 
   const handleArchive = async (item: MarketingPerson) => {
+    const ok = await confirm({
+      title: lang === 'bn' ? 'মার্কেটিং কর্মী আর্কাইভের সতর্কতা' : 'Confirm Archive Marketing Person',
+      message:
+        lang === 'bn'
+          ? `আপনি কি মার্কেটিং কর্মী "${item.name}"-এর তথ্য আর্কাইভ/মুছে ফেলতে চান?`
+          : `Are you sure you want to archive marketing person "${item.name}"?`,
+      confirmText: lang === 'bn' ? 'হ্যাঁ, আর্কাইভ করুন' : 'Yes, Archive',
+      cancelText: lang === 'bn' ? 'না, ফিরে যান' : 'No, Keep',
+      variant: 'danger',
+    });
+    if (!ok) {
+      setConfirmArchiveId(null);
+      return;
+    }
     try {
       if (demoMode) {
         setDemoStore((prev) => ({
@@ -248,7 +266,7 @@ export function MarketingPage({ onToast }: MarketingPageProps) {
     periodMode === 'DAY'
       ? `${t.common.date}: ${formatDisplayDate(dayFilter)}`
       : periodMode === 'MONTH'
-      ? `${t.common.month}: ${monthFilter}`
+      ? `${t.common.month}: ${formatMonthLabel(monthFilter, lang)}`
       : t.common.all;
 
   const handleExportExcel = () => {
@@ -343,20 +361,14 @@ export function MarketingPage({ onToast }: MarketingPageProps) {
           {periodMode === 'MONTH' && (
             <div>
               <label className="block text-[11.5px] text-slate-500 mb-1">{t.common.month}</label>
-              <input
-                type="month"
-                value={monthFilter}
-                onChange={(e) => setMonthFilter(e.target.value)}
-                className="px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums bg-white"
-              />
+              <MonthInput value={monthFilter} onChange={setMonthFilter} />
             </div>
           )}
 
           {periodMode === 'DAY' && (
             <div>
               <label className="block text-[11.5px] text-slate-500 mb-1">{t.common.date}</label>
-              <input
-                type="date"
+              <DateInput
                 value={dayFilter}
                 onChange={(e) => setDayFilter(e.target.value)}
                 className="px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums bg-white"
@@ -455,8 +467,7 @@ export function MarketingPage({ onToast }: MarketingPageProps) {
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 {lang === 'bn' ? 'যোগদানের তারিখ' : 'Joining Date'}
               </label>
-              <input
-                type="date"
+              <DateInput
                 value={form.joiningDate}
                 onChange={(e) => setForm({ ...form, joiningDate: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"

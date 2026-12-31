@@ -1,11 +1,13 @@
-import { FormEvent, useEffect, useState } from 'react';
-import { Database, Download, HardDriveUpload, Save, ServerCog, ShieldAlert, Users } from 'lucide-react';
+import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
+import { Database, Download, HardDriveUpload, Save, ServerCog, ShieldAlert, Upload, Users } from 'lucide-react';
 import { DEFAULT_SETTINGS, useAuth } from '../context/AuthContext';
+import { useConfirm } from '../context/ConfirmContext';
 import { useHospitalData } from '../context/HospitalDataContext';
 import { TRANSLATIONS } from '../i18n/translations';
 import {
   gatherFullHospitalBackup,
   initializeHospitalBaseline,
+  restoreHospitalBackup,
   saveHospitalSettings,
 } from '../services/firestoreService';
 import { Language } from '../types/hospital';
@@ -35,9 +37,12 @@ export function SettingsPage({ onToast }: SettingsPageProps) {
   } = useHospitalData();
   const t = TRANSLATIONS[lang];
 
+  const confirm = useConfirm();
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
   const [initializingBase, setInitializingBase] = useState(false);
   const [exportingBackup, setExportingBackup] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState(false);
 
   const [form, setForm] = useState({
     hospitalNameBn: settings?.hospitalNameBn || DEFAULT_SETTINGS.hospitalNameBn,
@@ -209,6 +214,83 @@ export function SettingsPage({ onToast }: SettingsPageProps) {
       onToast('error', (err as Error)?.message || t.common.errorOccurred);
     } finally {
       setExportingBackup(false);
+    }
+  };
+
+  const handleRestoreFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !userAccount) return;
+
+    if (demoMode) {
+      onToast(
+        'info',
+        lang === 'bn'
+          ? 'ডেমো মোডে ব্যাকআপ রিস্টোর বন্ধ রয়েছে।'
+          : 'Backup restore is disabled in Demo Sandbox.'
+      );
+      return;
+    }
+
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as { collections?: Record<string, unknown[]>; exportedAt?: string };
+      if (!parsed || typeof parsed !== 'object' || !parsed.collections || typeof parsed.collections !== 'object') {
+        onToast(
+          'error',
+          lang === 'bn'
+            ? 'সঠিক ব্যাকআপ JSON ফাইল নির্বাচন করুন (collections পাওয়া যায়নি)।'
+            : 'Invalid backup JSON format.'
+        );
+        return;
+      }
+
+      const entries = Object.entries(parsed.collections).filter(
+        ([, val]) => Array.isArray(val) && val.length > 0
+      );
+      const totalRecords = entries.reduce((sum, [, val]) => sum + val.length, 0);
+
+      if (totalRecords === 0) {
+        onToast(
+          'error',
+          lang === 'bn' ? 'এই ব্যাকআপ ফাইলে কোনো রেকর্ড পাওয়া যায়নি।' : 'No records found in backup file.'
+        );
+        return;
+      }
+
+      const ok = await confirm({
+        title: lang === 'bn' ? 'সতর্কতা! ব্যাকআপ রিস্টোর করবেন?' : 'Restore Backup Confirmation',
+        message:
+          lang === 'bn'
+            ? `ফাইল: ${file.name} (${entries.length}টি টেবিল, মোট ${totalRecords}টি রেকর্ড)। রিস্টোর করলে একই আইডির রেকর্ডগুলো ব্যাকআপের তথ্য দিয়ে আপডেট হবে। আপনি কি নিশ্চিত?`
+            : `Restore ${totalRecords} records across ${entries.length} tables from ${file.name}? Matching IDs will be overwritten safely.`,
+        confirmText: lang === 'bn' ? 'হ্যাঁ, রিস্টোর করুন' : 'Yes, Restore',
+        cancelText: lang === 'bn' ? 'না, বাতিল' : 'Cancel',
+        variant: 'danger',
+      });
+      if (!ok) return;
+
+      setRestoringBackup(true);
+      const result = await restoreHospitalBackup(
+        { uid: userAccount.uid, username: userAccount.fullName },
+        parsed.collections
+      );
+      await refreshAll();
+      await refreshProfile();
+      onToast(
+        'success',
+        lang === 'bn'
+          ? `রিস্টোর সম্পন্ন: ${result.collectionsRestored}টি টেবিলে মোট ${result.recordsRestored}টি রেকর্ড ফিরিয়ে আনা হয়েছে।`
+          : `Restored ${result.recordsRestored} records across ${result.collectionsRestored} tables.`
+      );
+    } catch (err) {
+      onToast(
+        'error',
+        (err as Error)?.message ||
+          (lang === 'bn' ? 'ব্যাকআপ ফাইল পড়তে বা রিস্টোর করতে সমস্যা হয়েছে।' : 'Failed to restore backup.')
+      );
+    } finally {
+      setRestoringBackup(false);
     }
   };
 
@@ -444,19 +526,44 @@ export function SettingsPage({ onToast }: SettingsPageProps) {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleFullBackupExport}
-            disabled={exportingBackup}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#F26722] hover:bg-[#F26722] disabled:opacity-60 text-white text-xs font-semibold"
-          >
-            <Download className="w-4 h-4" />
-            {exportingBackup
-              ? t.common.loading
-              : lang === 'bn'
-              ? 'সম্পূর্ণ ডাটাবেস JSON ব্যাকআপ ডাউনলোড করুন'
-              : 'Export Full Database JSON Backup'}
-          </button>
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={handleFullBackupExport}
+              disabled={exportingBackup || restoringBackup}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#F26722] hover:bg-[#C9480B] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              {exportingBackup
+                ? t.common.loading
+                : lang === 'bn'
+                ? 'সম্পূর্ণ ডাটাবেস JSON ব্যাকআপ ডাউনলোড করুন'
+                : 'Export Full Database JSON Backup'}
+            </button>
+
+            <input
+              ref={restoreInputRef}
+              type="file"
+              accept="application/json,.json"
+              onChange={handleRestoreFileChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => restoreInputRef.current?.click()}
+              disabled={restoringBackup || exportingBackup}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-emerald-600 text-emerald-700 hover:bg-emerald-50 disabled:opacity-60 text-xs font-semibold cursor-pointer"
+            >
+              <Upload className="w-4 h-4" />
+              {restoringBackup
+                ? lang === 'bn'
+                  ? 'ব্যাকআপ রিস্টোর হচ্ছে...'
+                  : 'Restoring backup...'
+                : lang === 'bn'
+                ? 'ব্যাকআপ JSON ফাইল আপলোড ও রিস্টোর করুন'
+                : 'Restore Backup from JSON File'}
+            </button>
+          </div>
         </div>
       </div>
 

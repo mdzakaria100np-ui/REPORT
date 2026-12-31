@@ -115,7 +115,7 @@ export async function getDocs(q: QueryRef | CollectionRef): Promise<QuerySnap> {
   const col = q.col;
   const constraints = q.kind === 'query' ? q.constraints : [];
   const limitC = constraints.find((c) => c.kind === 'limit');
-  const maxDocs = limitC?.limitCount ?? 300;
+  const maxDocs = limitC?.limitCount ?? 0;
   const whereC = constraints.find((c) => c.kind === 'where' && c.op === '==');
   const orderC = constraints.find((c) => c.kind === 'orderBy');
 

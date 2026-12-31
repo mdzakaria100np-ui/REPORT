@@ -175,37 +175,67 @@ export async function sbUpdateDoc(
   if (updErr) handleSupabaseError(updErr, OperationType.UPDATE, `${table}/${id}`);
 }
 
+const SB_PAGE_SIZE = 1000;
+
 export async function sbListCollection<T>(
   table: string,
-  maxDocs = 300,
+  maxDocs = 0,
   orderField: 'created_at' | 'updated_at' = 'created_at'
 ): Promise<T[]> {
   ensureConfigured();
-  const { data, error } = await supabase
-    .from(table)
-    .select('id, data, is_deleted, created_by, updated_by, created_at, updated_at')
-    .order(orderField, { ascending: false })
-    .limit(maxDocs);
+  const unlimited = !maxDocs || maxDocs <= 0 || !Number.isFinite(maxDocs);
+  const collected: SbRow[] = [];
+  let offset = 0;
 
-  if (error) handleSupabaseError(error, OperationType.LIST, table);
-  return ((data || []) as SbRow[]).map((row) => hydrateRow<T>(row));
+  while (true) {
+    const batchSize = unlimited ? SB_PAGE_SIZE : Math.min(SB_PAGE_SIZE, maxDocs - collected.length);
+    if (batchSize <= 0) break;
+
+    const { data, error } = await supabase
+      .from(table)
+      .select('id, data, is_deleted, created_by, updated_by, created_at, updated_at')
+      .order(orderField, { ascending: false })
+      .range(offset, offset + batchSize - 1);
+
+    if (error) handleSupabaseError(error, OperationType.LIST, table);
+    const rows = (data || []) as SbRow[];
+    collected.push(...rows);
+    if (rows.length < batchSize) break;
+    offset += rows.length;
+  }
+
+  return collected.map((row) => hydrateRow<T>(row));
 }
 
 export async function sbListWhereJson<T>(
   table: string,
   jsonKey: string,
   value: string,
-  maxDocs = 500
+  maxDocs = 0
 ): Promise<T[]> {
   ensureConfigured();
-  const { data, error } = await supabase
-    .from(table)
-    .select('id, data, is_deleted, created_by, updated_by, created_at, updated_at')
-    .filter(`data->>${jsonKey}`, 'eq', value)
-    .limit(maxDocs);
+  const unlimited = !maxDocs || maxDocs <= 0 || !Number.isFinite(maxDocs);
+  const collected: SbRow[] = [];
+  let offset = 0;
 
-  if (error) handleSupabaseError(error, OperationType.LIST, `${table}?${jsonKey}=${value}`);
-  return ((data || []) as SbRow[]).map((row) => hydrateRow<T>(row));
+  while (true) {
+    const batchSize = unlimited ? SB_PAGE_SIZE : Math.min(SB_PAGE_SIZE, maxDocs - collected.length);
+    if (batchSize <= 0) break;
+
+    const { data, error } = await supabase
+      .from(table)
+      .select('id, data, is_deleted, created_by, updated_by, created_at, updated_at')
+      .filter(`data->>${jsonKey}`, 'eq', value)
+      .range(offset, offset + batchSize - 1);
+
+    if (error) handleSupabaseError(error, OperationType.LIST, `${table}?${jsonKey}=${value}`);
+    const rows = (data || []) as SbRow[];
+    collected.push(...rows);
+    if (rows.length < batchSize) break;
+    offset += rows.length;
+  }
+
+  return collected.map((row) => hydrateRow<T>(row));
 }
 
 export async function sbNextAppointmentSerial(

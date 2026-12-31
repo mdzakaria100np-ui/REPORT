@@ -1,26 +1,17 @@
-import { useMemo, useState } from 'react';
-import {
-  Archive,
-  Check,
-  CheckCircle2,
-  Edit2,
-  FileSpreadsheet,
-  Lock,
-  Printer,
-  RotateCcw,
-  Search,
-  ShieldCheck,
-  XCircle,
-} from 'lucide-react';
+import { FormEvent, useMemo, useState } from 'react';
+import { Archive, Edit2, FileSpreadsheet, Plus, Printer, Search, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useConfirm } from '../context/ConfirmContext';
 import { useHospitalData } from '../context/HospitalDataContext';
 import { TRANSLATIONS } from '../i18n/translations';
-import { getReferralSourceLabel, ReferralSource, RpRecord, RpStatus } from '../types/hospital';
-import { softArchiveReferralAndRpPair, updateRpStatusSynced } from '../services/firestoreService';
+import { RpRecord } from '../types/hospital';
+import { saveSimpleRpRecord, softArchiveReferralAndRpPair } from '../services/firestoreService';
 import { formatDisplayDate, getDhakaDateString } from '../utils/timezone';
 import { exportToExcel } from '../utils/exportUtils';
 import { PrintReportLayout } from '../components/PrintReportLayout';
-import { matchesPeriod, PeriodMode } from '../utils/performanceMetrics';
+import { PcDoctorAutocomplete } from '../components/PcDoctorAutocomplete';
+import { DateInput } from '../components/DateInput';
+import { formatMonthLabel, MonthInput } from '../components/MonthInput';
 
 interface RpRegisterPageProps {
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
@@ -28,194 +19,147 @@ interface RpRegisterPageProps {
 
 export function RpRegisterPage({ onToast }: RpRegisterPageProps) {
   const { lang, userAccount, demoMode, isSuperAdmin, settings } = useAuth();
-  const { rpRecords, refreshAll, setDemoStore } = useHospitalData();
+  const confirm = useConfirm();
+  const { rpRecords, doctors, refreshAll, setDemoStore } = useHospitalData();
   const t = TRANSLATIONS[lang];
 
   const today = getDhakaDateString();
-  const currentMonth = today.slice(0, 7);
 
-  const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | RpStatus>('ALL');
-  const [sourceFilter, setSourceFilter] = useState<'ALL' | ReferralSource>('ALL');
-  const [periodMode, setPeriodMode] = useState<PeriodMode>('MONTH');
+  const [periodMode, setPeriodMode] = useState<'ALL' | 'MONTH' | 'DAY'>('ALL');
+  const [monthFilter, setMonthFilter] = useState(today.slice(0, 7));
   const [dayFilter, setDayFilter] = useState(today);
-  const [monthFilter, setMonthFilter] = useState(currentMonth);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [patientName, setPatientName] = useState('');
+  const [pcDoctorName, setPcDoctorName] = useState('');
+  const [editingRp, setEditingRp] = useState<RpRecord | null>(null);
+  const [saving, setSaving] = useState(false);
   const [printPreview, setPrintPreview] = useState(false);
 
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [editingNoteRp, setEditingNoteRp] = useState<RpRecord | null>(null);
-  const [noteText, setNoteText] = useState('');
-  const [confirmArchiveId, setConfirmArchiveId] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-
-  const periodScoped = useMemo(() => {
-    return rpRecords.filter((rp) => matchesPeriod(rp.date, periodMode, dayFilter, monthFilter));
-  }, [rpRecords, periodMode, dayFilter, monthFilter]);
-
-  const filtered = useMemo(() => {
+  const visibleRecords = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    return periodScoped.filter((rp) => {
-      if (statusFilter !== 'ALL' && rp.rpStatus !== statusFilter) return false;
-      if (sourceFilter !== 'ALL' && rp.referralSourceType !== sourceFilter) return false;
-      if (!q) return true;
-      return (
-        rp.rpId.toLowerCase().includes(q) ||
-        rp.referralId.toLowerCase().includes(q) ||
-        rp.patientId.toLowerCase().includes(q) ||
-        rp.patientName.toLowerCase().includes(q) ||
-        rp.patientMobile.includes(q) ||
-        rp.sourcePersonName.toLowerCase().includes(q) ||
-        rp.diagnosticTests.toLowerCase().includes(q)
-      );
-    });
-  }, [periodScoped, searchTerm, statusFilter, sourceFilter]);
-
-  const counts = useMemo(
-    () => ({
-      total: periodScoped.filter((r) => r.rpStatus !== 'Cancelled').length,
-      notSubmitted: periodScoped.filter((r) => r.rpStatus === 'Not Submitted').length,
-      submitted: periodScoped.filter((r) => r.rpStatus === 'Submitted').length,
-      verified: periodScoped.filter((r) => r.rpStatus === 'Verified').length,
-      cancelled: periodScoped.filter((r) => r.rpStatus === 'Cancelled').length,
-    }),
-    [periodScoped]
-  );
-
-  const selectableRows = useMemo(
-    () => filtered.filter((rp) => !(rp.rpStatus === 'Verified' && !isSuperAdmin) && rp.rpStatus !== 'Cancelled'),
-    [filtered, isSuperAdmin]
-  );
-
-  const selectedRecords = useMemo(
-    () => selectableRows.filter((rp) => selectedIds.includes(rp.rpId)),
-    [selectableRows, selectedIds]
-  );
-
-  const toggleSelect = (rpId: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(rpId) ? prev.filter((id) => id !== rpId) : [...prev, rpId]
-    );
-  };
-
-  const toggleSelectAll = () => {
-    if (selectedRecords.length === selectableRows.length && selectableRows.length > 0) {
-      setSelectedIds([]);
-    } else {
-      setSelectedIds(selectableRows.map((rp) => rp.rpId));
-    }
-  };
-
-  const changeRpStatus = async (rp: RpRecord, nextStatus: RpStatus, customNotes?: string) => {
-    const finalNotes = customNotes !== undefined ? customNotes.trim() : rp.notes;
-    setSaving(true);
-    try {
-      if (demoMode) {
-        const nextSubmittedBy =
-          nextStatus === 'Submitted' || nextStatus === 'Verified'
-            ? rp.submittedBy || userAccount!.fullName
-            : nextStatus === 'Not Submitted'
-            ? ''
-            : rp.submittedBy;
-        const nextVerifiedBy =
-          nextStatus === 'Verified'
-            ? userAccount!.fullName
-            : nextStatus === 'Not Submitted' || nextStatus === 'Submitted'
-            ? ''
-            : rp.verifiedBy;
-
-        setDemoStore((prev) => ({
-          ...prev,
-          rpRecords: prev.rpRecords.map((item) =>
-            item.rpId === rp.rpId
-              ? {
-                  ...item,
-                  rpStatus: nextStatus,
-                  submittedBy: nextSubmittedBy,
-                  verifiedBy: nextVerifiedBy,
-                  notes: finalNotes,
-                }
-              : item
-          ),
-          referrals: prev.referrals.map((ref) =>
-            ref.referralId === rp.referralId
-              ? { ...ref, submissionStatus: nextStatus, notes: finalNotes }
-              : ref
-          ),
-        }));
-      } else {
-        await updateRpStatusSynced(
-          { uid: userAccount!.uid, username: userAccount!.fullName },
-          rp,
-          nextStatus,
-          finalNotes,
-          isSuperAdmin
+    return rpRecords
+      .filter((rp) => !rp.isDeleted && rp.rpStatus !== 'Cancelled')
+      .filter((rp) => {
+        if (periodMode === 'DAY') return (rp.date || '') === dayFilter;
+        if (periodMode === 'MONTH') return (rp.date || '').slice(0, 7) === monthFilter;
+        return true;
+      })
+      .filter((rp) => {
+        if (!q) return true;
+        return (
+          (rp.patientName || '').toLowerCase().includes(q) ||
+          (rp.sourcePersonName || '').toLowerCase().includes(q)
         );
-        await refreshAll();
-      }
-      setEditingNoteRp(null);
-      setSelectedIds((prev) => prev.filter((id) => id !== rp.rpId));
-      onToast('success', t.common.updatedSuccess);
-    } catch (err) {
-      onToast('error', (err as Error).message || t.common.errorOccurred);
-    } finally {
-      setSaving(false);
-    }
+      })
+      .sort((a, b) => {
+        const d = (a.date || '').localeCompare(b.date || '');
+        if (d !== 0) return d;
+        return (a.rpId || '').localeCompare(b.rpId || '');
+      });
+  }, [rpRecords, periodMode, monthFilter, dayFilter, searchTerm]);
+
+  const periodSubtitle =
+    periodMode === 'DAY'
+      ? `${lang === 'bn' ? 'তারিখ' : 'Date'}: ${formatDisplayDate(dayFilter)}`
+      : periodMode === 'MONTH'
+      ? `${lang === 'bn' ? 'মাস' : 'Month'}: ${formatMonthLabel(monthFilter, lang)}`
+      : lang === 'bn'
+      ? 'সব তারিখ'
+      : 'All Dates';
+
+  const resetForm = () => {
+    setPatientName('');
+    setPcDoctorName('');
+    setEditingRp(null);
   };
 
-  const handleBulkStatusChange = async (targetStatus: 'Submitted' | 'Verified') => {
-    const targets = selectedRecords.filter((rp) =>
-      targetStatus === 'Submitted' ? rp.rpStatus === 'Not Submitted' : rp.rpStatus !== 'Verified'
-    );
-    if (targets.length === 0) {
-      onToast(
-        'info',
-        lang === 'bn'
-          ? 'নির্বাচিত রেকর্ডগুলোর মধ্যে পরিবর্তন করার মতো কোনো RP নেই।'
-          : 'No eligible RP records in selection.'
-      );
+  const handleStartEdit = (rp: RpRecord) => {
+    setPrintPreview(false);
+    setEditingRp(rp);
+    setPatientName(rp.patientName || '');
+    setPcDoctorName(rp.sourcePersonName || '');
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleanPatient = patientName.trim();
+    const cleanDoctor = pcDoctorName.trim();
+
+    if (!cleanPatient) {
+      onToast('error', lang === 'bn' ? 'রোগীর নাম লিখুন।' : 'Please enter patient name.');
+      return;
+    }
+    if (!cleanDoctor) {
+      onToast('error', lang === 'bn' ? 'পিসি ডাক্তারের নাম লিখুন।' : 'Please enter PC doctor name.');
       return;
     }
 
     setSaving(true);
     try {
       if (demoMode) {
-        const targetIdSet = new Set(targets.map((x) => x.rpId));
-        const targetRefSet = new Set(targets.map((x) => x.referralId));
-        setDemoStore((prev) => ({
-          ...prev,
-          rpRecords: prev.rpRecords.map((item) =>
-            targetIdSet.has(item.rpId)
-              ? {
-                  ...item,
-                  rpStatus: targetStatus,
-                  submittedBy: item.submittedBy || userAccount!.fullName,
-                  verifiedBy: targetStatus === 'Verified' ? userAccount!.fullName : item.verifiedBy,
-                }
-              : item
-          ),
-          referrals: prev.referrals.map((ref) =>
-            targetRefSet.has(ref.referralId) ? { ...ref, submissionStatus: targetStatus } : ref
-          ),
-        }));
-      } else {
-        for (const rp of targets) {
-          await updateRpStatusSynced(
-            { uid: userAccount!.uid, username: userAccount!.fullName },
-            rp,
-            targetStatus,
-            rp.notes || '',
-            isSuperAdmin
-          );
+        if (editingRp) {
+          setDemoStore((prev) => ({
+            ...prev,
+            rpRecords: prev.rpRecords.map((item) =>
+              item.rpId === editingRp.rpId
+                ? { ...item, patientName: cleanPatient, sourcePersonName: cleanDoctor }
+                : item
+            ),
+            referrals: editingRp.referralId
+              ? prev.referrals.map((ref) =>
+                  ref.referralId === editingRp.referralId
+                    ? { ...ref, patientName: cleanPatient, referrerName: cleanDoctor, pcDoctorName: cleanDoctor }
+                    : ref
+                )
+              : prev.referrals,
+          }));
+        } else {
+          const newRp: RpRecord = {
+            rpId: `RP-${Date.now()}`,
+            referralId: '',
+            date: today,
+            patientId: '',
+            patientName: cleanPatient,
+            patientMobile: '',
+            referralSourceType: 'PC Doctor',
+            sourcePersonName: cleanDoctor,
+            diagnosticTests: '',
+            rpStatus: 'Submitted',
+            submittedBy: userAccount?.fullName || 'Demo',
+            verifiedBy: '',
+            notes: '',
+            isDeleted: false,
+            createdBy: 'demo',
+            updatedBy: 'demo',
+          };
+          setDemoStore((prev) => ({ ...prev, rpRecords: [...prev.rpRecords, newRp] }));
         }
+      } else {
+        await saveSimpleRpRecord(
+          { uid: userAccount!.uid, username: userAccount!.fullName },
+          {
+            rpId: editingRp?.rpId,
+            date: editingRp?.date || today,
+            patientName: cleanPatient,
+            pcDoctorName: cleanDoctor,
+            referralId: editingRp?.referralId || '',
+          },
+          Boolean(editingRp),
+          editingRp
+        );
         await refreshAll();
       }
-      setSelectedIds([]);
       onToast(
         'success',
-        lang === 'bn'
-          ? `${targets.length}টি RP এক সাথে ${targetStatus === 'Submitted' ? 'জমা' : 'যাচাই'} সম্পন্ন হয়েছে।`
-          : `${targets.length} RP record(s) marked as ${targetStatus}.`
+        editingRp
+          ? lang === 'bn'
+            ? 'সফলভাবে আপডেট করা হয়েছে।'
+            : 'Updated successfully.'
+          : lang === 'bn'
+          ? 'নতুন RP এন্ট্রি যুক্ত হয়েছে।'
+          : 'RP entry added.'
       );
+      resetForm();
     } catch (err) {
       onToast('error', (err as Error).message || t.common.errorOccurred);
     } finally {
@@ -224,12 +168,26 @@ export function RpRegisterPage({ onToast }: RpRegisterPageProps) {
   };
 
   const handleArchive = async (rp: RpRecord) => {
+    const ok = await confirm({
+      title: lang === 'bn' ? 'সতর্কতা! মুছে ফেলবেন?' : 'Confirm Delete Entry',
+      message:
+        lang === 'bn'
+          ? `আপনি কি রোগী "${rp.patientName}" (পিসি: ${rp.sourcePersonName || '-'})-এর এন্ট্রিটি মুছে ফেলতে চান?`
+          : `Are you sure you want to remove the entry for "${rp.patientName}"?`,
+      confirmText: lang === 'bn' ? 'হ্যাঁ, মুছে ফেলুন' : 'Yes, Delete',
+      cancelText: lang === 'bn' ? 'না, ফিরে যান' : 'No, Keep',
+      variant: 'danger',
+    });
+    if (!ok) return;
+
     try {
       if (demoMode) {
         setDemoStore((prev) => ({
           ...prev,
           rpRecords: prev.rpRecords.filter((r) => r.rpId !== rp.rpId),
-          referrals: prev.referrals.filter((r) => r.referralId !== rp.referralId),
+          referrals: rp.referralId
+            ? prev.referrals.filter((r) => r.referralId !== rp.referralId)
+            : prev.referrals,
         }));
       } else {
         await softArchiveReferralAndRpPair(
@@ -238,144 +196,145 @@ export function RpRegisterPage({ onToast }: RpRegisterPageProps) {
           rp.rpId,
           null,
           rp,
-          isSuperAdmin
+          true
         );
         await refreshAll();
       }
-      setConfirmArchiveId(null);
-      setSelectedIds((prev) => prev.filter((id) => id !== rp.rpId));
-      onToast('success', t.common.archivedSuccess);
+      if (editingRp?.rpId === rp.rpId) resetForm();
+      onToast('success', lang === 'bn' ? 'এন্ট্রি মুছে ফেলা হয়েছে।' : 'Entry removed.');
     } catch (err) {
       onToast('error', (err as Error).message || t.common.errorOccurred);
     }
   };
 
-  const periodSubtitle =
-    periodMode === 'DAY'
-      ? `${t.common.date}: ${formatDisplayDate(dayFilter)}`
-      : periodMode === 'MONTH'
-      ? `${t.common.month}: ${monthFilter}`
-      : t.common.all;
+  const handleExport = () => {
+    const exportPeriod =
+      periodMode === 'DAY' ? dayFilter : periodMode === 'MONTH' ? monthFilter : today;
+    exportToExcel(
+      `rp-register-${exportPeriod}`,
+      'RP Register',
+      visibleRecords.map((r, i) => ({ sl: i + 1, ...r })),
+      [
+        { header: lang === 'bn' ? 'ক্রমিক নং' : 'SL', value: (r) => r.sl },
+        { header: lang === 'bn' ? 'রোগীর নাম' : 'Patient Name', value: (r) => r.patientName },
+        { header: lang === 'bn' ? 'পিসি ডাক্তারের নাম' : 'PC Doctor Name', value: (r) => r.sourcePersonName || '-' },
+      ]
+    );
+  };
 
   return (
-    <div className="space-y-5">
-      {/* Clean 4-Card KPI Summary Strip */}
-      <div className="no-print grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-xs text-slate-500">{lang === 'bn' ? 'সক্রিয় RP রেকর্ড' : 'Active RP Records'}</p>
-          <p className="text-xl font-bold tabular-nums text-slate-900 mt-1">
-            {counts.total}
-            {counts.cancelled > 0 && (
-              <span className="text-xs font-normal text-slate-400 ml-1.5">
-                ({counts.cancelled} {lang === 'bn' ? 'বাতিল' : 'cancelled'})
-              </span>
-            )}
-          </p>
+    <div className="space-y-4">
+      {/* Compact Add / Edit Form */}
+      <form
+        onSubmit={handleSubmit}
+        className="no-print bg-white border border-orange-200/80 rounded-xl p-4 shadow-2xs space-y-3"
+      >
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-bold text-[#5C1F05]">
+            {editingRp
+              ? lang === 'bn'
+                ? 'আরপি (RP) তথ্য এডিট করুন'
+                : 'Edit RP Entry'
+              : lang === 'bn'
+              ? 'আরপি (RP) রেজিস্টার — নতুন এন্ট্রি'
+              : 'RP Register — Add Entry'}
+          </h3>
+          {editingRp && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
+            >
+              <X className="w-3.5 h-3.5" />
+              {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+            </button>
+          )}
         </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-xs text-slate-500">{t.statuses['Not Submitted']}</p>
-          <p className="text-xl font-bold tabular-nums text-amber-700 mt-1">{counts.notSubmitted}</p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-xs text-slate-500">{t.statuses.Submitted}</p>
-          <p className="text-xl font-bold tabular-nums text-[#F26722] mt-1">{counts.submitted}</p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-3.5">
-          <p className="text-xs text-slate-500">{t.statuses.Verified}</p>
-          <p className="text-xl font-bold tabular-nums text-[#047857] mt-1">{counts.verified}</p>
-        </div>
-      </div>
 
-      {/* Filters & Toolbar */}
-      <div className="no-print bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
-              {(['ALL', 'Not Submitted', 'Submitted', 'Verified', 'Cancelled'] as const).map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => setStatusFilter(s)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                    statusFilter === s ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {s === 'ALL' ? t.common.all : t.statuses[s]}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-              {(['MONTH', 'DAY', 'ALL'] as const).map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => setPeriodMode(p)}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors ${
-                    periodMode === p ? 'bg-white text-[#F26722] shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {p === 'MONTH' ? (lang === 'bn' ? 'মাসিক' : 'Monthly') : p === 'DAY' ? (lang === 'bn' ? 'দৈনিক' : 'Daily') : t.common.all}
-                </button>
-              ))}
-            </div>
-
-            {periodMode === 'MONTH' && (
-              <input
-                type="month"
-                value={monthFilter}
-                onChange={(e) => setMonthFilter(e.target.value)}
-                className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg tabular-nums bg-white"
-              />
-            )}
-
-            {periodMode === 'DAY' && (
-              <input
-                type="date"
-                value={dayFilter}
-                onChange={(e) => setDayFilter(e.target.value)}
-                className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg tabular-nums bg-white"
-              />
-            )}
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+          <div className="md:col-span-5">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              {lang === 'bn' ? 'রোগীর নাম *' : 'Patient Name *'}
+            </label>
+            <input
+              type="text"
+              value={patientName}
+              onChange={(e) => setPatientName(e.target.value)}
+              placeholder={lang === 'bn' ? 'রোগীর পূর্ণ নাম লিখুন' : 'Enter patient name'}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#F26722]"
+              required
+            />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="md:col-span-5">
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              {lang === 'bn' ? 'পিসি ডাক্তারের নাম *' : 'PC Doctor Name *'}
+            </label>
+            <PcDoctorAutocomplete
+              value={pcDoctorName}
+              onChange={(val) => setPcDoctorName(val)}
+              extraNames={doctors.map((d) => d.name)}
+              placeholder={lang === 'bn' ? 'পিসি ডাক্তারের নাম লিখুন বা বাছাই করুন' : 'Type or pick PC doctor'}
+              required
+            />
+          </div>
+
+          <div className="md:col-span-2">
             <button
-              type="button"
-              onClick={() =>
-                exportToExcel(`rp-register-${monthFilter}`, 'RP Register', filtered, [
-                  { header: 'RP ID', value: (r) => r.rpId },
-                  { header: 'Referral ID', value: (r) => r.referralId },
-                  { header: 'Date', value: (r) => formatDisplayDate(r.date) },
-                  { header: 'Patient', value: (r) => r.patientName },
-                  { header: 'Mobile', value: (r) => r.patientMobile },
-                  { header: 'Source Type', value: (r) => getReferralSourceLabel(r.referralSourceType, lang) },
-                  { header: 'Referrer', value: (r) => r.sourcePersonName },
-                  { header: 'Tests', value: (r) => r.diagnosticTests },
-                  { header: 'Status', value: (r) => r.rpStatus },
-                  { header: 'Submitted By', value: (r) => r.submittedBy },
-                  { header: 'Verified By', value: (r) => r.verifiedBy },
-                  { header: 'Notes', value: (r) => r.notes },
-                ])
-              }
-              className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-300 rounded-lg bg-white hover:bg-slate-50 text-xs font-medium text-slate-700"
+              type="submit"
+              disabled={saving}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#F26722] hover:bg-[#D95616] text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              {t.common.exportExcel}
-            </button>
-            <button
-              type="button"
-              onClick={() => setPrintPreview(!printPreview)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#F26722] hover:bg-[#D95616] text-white rounded-lg text-xs font-medium"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              {printPreview ? t.common.cancel : t.common.printPdf}
+              <Plus className="w-4 h-4" />
+              {editingRp
+                ? lang === 'bn'
+                  ? 'আপডেট'
+                  : 'Update'
+                : lang === 'bn'
+                ? 'যোগ করুন'
+                : 'Add'}
             </button>
           </div>
         </div>
+      </form>
 
-        <div className="flex flex-col sm:flex-row gap-3">
-          <div className="relative flex-1 max-w-md">
+      {/* Period Filter, Search & Export Toolbar */}
+      <div className="no-print bg-white border border-slate-200 rounded-xl p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2 flex-1">
+          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
+            {(
+              [
+                { key: 'ALL', label: lang === 'bn' ? 'সব' : 'All' },
+                { key: 'MONTH', label: lang === 'bn' ? 'মাসিক' : 'Monthly' },
+                { key: 'DAY', label: lang === 'bn' ? 'দৈনিক' : 'Daily' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => setPeriodMode(opt.key)}
+                className={`px-2.5 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                  periodMode === opt.key ? 'bg-white text-[#F26722] shadow-2xs' : 'text-slate-600'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {periodMode === 'MONTH' && (
+            <MonthInput value={monthFilter} onChange={setMonthFilter} />
+          )}
+
+          {periodMode === 'DAY' && (
+            <DateInput
+              value={dayFilter}
+              onChange={(e) => setDayFilter(e.target.value)}
+              className="min-w-[130px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+            />
+          )}
+
+          <div className="relative flex-1 min-w-[180px] max-w-sm">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -383,384 +342,169 @@ export function RpRegisterPage({ onToast }: RpRegisterPageProps) {
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder={
                 lang === 'bn'
-                  ? 'RP আইডি, রোগী, মোবাইল বা রেফারারের নাম...'
-                  : 'RP ID, patient, mobile, or referrer...'
+                  ? 'রোগী বা পিসি ডাক্তারের নাম দিয়ে খুঁজুন...'
+                  : 'Search patient or PC doctor...'
               }
-              className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg"
+              className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
             />
           </div>
+        </div>
 
-          <select
-            value={sourceFilter}
-            onChange={(e) => setSourceFilter(e.target.value as 'ALL' | ReferralSource)}
-            className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white sm:w-72"
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <span className="text-xs font-semibold text-slate-600 tabular-nums px-2">
+            {lang === 'bn' ? `মোট: ${visibleRecords.length}` : `Total: ${visibleRecords.length}`}
+          </span>
+          <button
+            type="button"
+            onClick={handleExport}
+            className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-300 rounded-lg bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
           >
-            <option value="ALL">{lang === 'bn' ? 'সকল উৎস' : 'All Sources'}</option>
-            <option value="PC Doctor">{getReferralSourceLabel('PC Doctor', lang)}</option>
-            <option value="Internal Staff">{getReferralSourceLabel('Internal Staff', lang)}</option>
-            <option value="Marketing Personnel">{getReferralSourceLabel('Marketing Personnel', lang)}</option>
-            <option value="General/Direct">{getReferralSourceLabel('General/Direct', lang)}</option>
-          </select>
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            {t.common.exportExcel}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (printPreview) {
+                setPrintPreview(false);
+              } else {
+                setPrintPreview(true);
+                requestAnimationFrame(() => requestAnimationFrame(() => window.print()));
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#F26722] hover:bg-[#D95616] text-white rounded-lg text-xs font-semibold cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            {printPreview ? (lang === 'bn' ? 'তালিকায় ফিরুন' : 'Back') : (lang === 'bn' ? 'প্রিন্ট (A4)' : 'Print (A4)')}
+          </button>
         </div>
       </div>
 
-      {/* One-Click Bulk RP Action Bar */}
-      {selectedRecords.length > 0 && !printPreview && (
-        <div className="no-print bg-[#FFF0E6] border border-[#F26722]/40 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs font-bold text-[#5C1F05]">
-            {lang === 'bn'
-              ? `নির্বাচিত: ${selectedRecords.length}টি RP রেকর্ড`
-              : `Selected: ${selectedRecords.length} RP record(s)`}
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            {selectedRecords.some((r) => r.rpStatus === 'Not Submitted') && (
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => handleBulkStatusChange('Submitted')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#F26722] hover:bg-[#D95616] text-white text-xs font-semibold"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                {lang === 'bn' ? 'এক সাথে জমা দিন' : 'Bulk Submit'}
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => handleBulkStatusChange('Verified')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#047857] hover:bg-[#065f46] text-white text-xs font-semibold"
-            >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              {lang === 'bn' ? 'এক সাথে যাচাই করুন' : 'Bulk Verify'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedIds([])}
-              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-medium"
-            >
-              {lang === 'bn' ? 'বাতিল' : 'Clear'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Inline RP Remarks Editor */}
-      {editingNoteRp && (
-        <div className="no-print bg-white border border-[#F26722]/30 rounded-xl p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <h4 className="text-xs font-bold text-slate-900">
-              {lang === 'bn' ? 'RP মন্তব্য / নোট সম্পাদনা' : 'Update RP Submission Note'} ·{' '}
-              <span className="font-mono text-[#F26722]">{editingNoteRp.rpId}</span>
-            </h4>
-            <span className="text-xs text-slate-500">
-              {editingNoteRp.patientName} · {editingNoteRp.sourcePersonName}
-            </span>
-          </div>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={noteText}
-              onChange={(e) => setNoteText(e.target.value)}
-              placeholder={lang === 'bn' ? 'জমা বা যাচাই সংক্রান্ত মন্তব্য লিখুন...' : 'Enter submission or verification note...'}
-              className="flex-1 px-3 py-2 text-sm border border-slate-300 rounded-lg"
-            />
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => changeRpStatus(editingNoteRp, editingNoteRp.rpStatus, noteText)}
-                className="px-3 py-2 text-xs font-medium bg-[#F26722] text-white rounded-lg"
-              >
-                {t.common.save}
-              </button>
-              {editingNoteRp.rpStatus === 'Not Submitted' && (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => changeRpStatus(editingNoteRp, 'Submitted', noteText)}
-                  className="px-3 py-2 text-xs font-medium bg-[#047857] text-white rounded-lg"
-                >
-                  {lang === 'bn' ? 'নোটসহ জমা দিন' : 'Save & Submit'}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setEditingNoteRp(null)}
-                className="px-3 py-2 text-xs border border-slate-300 rounded-lg text-slate-700"
-              >
-                {t.common.cancel}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* A4 Print Preview OR Table */}
+      {/* Simple Print View OR 3-Column Table */}
       {printPreview ? (
         <div className="space-y-3">
           <div className="no-print flex justify-end">
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-[#F26722] text-white text-xs font-medium rounded-lg"
+              className="inline-flex items-center gap-2 px-4 py-2 bg-[#F26722] text-white text-xs font-semibold rounded-lg cursor-pointer"
             >
               <Printer className="w-4 h-4" />
-              {lang === 'bn' ? 'প্রিন্ট / PDF সংরক্ষণ' : 'Print / Save A4 PDF'}
+              {lang === 'bn' ? 'প্রিন্ট করুন' : 'Print'}
             </button>
           </div>
           <PrintReportLayout
-            title={lang === 'bn' ? 'আরপি (RP) রেজিস্টার রিপোর্ট' : 'RP SUBMISSION & VERIFICATION REGISTER'}
-            subtitle={periodSubtitle}
+            title={lang === 'bn' ? 'আরপি (RP) রেজিস্টার' : 'RP REGISTER'}
+            subtitle={`${periodSubtitle} · ${lang === 'bn' ? `মোট এন্ট্রি: ${visibleRecords.length}` : `Total: ${visibleRecords.length}`}`}
             lang={lang}
             hospitalName={lang === 'bn' ? settings?.hospitalNameBn : settings?.hospitalNameEn}
             hospitalAddress={lang === 'bn' ? settings?.addressBn : settings?.addressEn}
-            hospitalPhone={settings?.phone}
+            hospitalPhone={settings?.phone || '01711-488344'}
             preparedBy={userAccount?.fullName}
             statementDate={today}
           >
-            <div className="grid grid-cols-4 gap-2 mb-3 text-xs border border-slate-300 rounded p-2">
-              <div>{lang === 'bn' ? 'সক্রিয়' : 'Active'}: <strong>{counts.total}</strong></div>
-              <div>{t.statuses['Not Submitted']}: <strong>{counts.notSubmitted}</strong></div>
-              <div>{t.statuses.Submitted}: <strong>{counts.submitted}</strong></div>
-              <div>{t.statuses.Verified}: <strong>{counts.verified}</strong></div>
-            </div>
-            <table className="w-full text-left border-collapse text-xs">
+            <table className="w-full text-left border-collapse text-xs border border-slate-400">
               <thead>
-                <tr className="border-b-2 border-slate-800">
-                  <th className="py-2 px-2">RP ID</th>
-                  <th className="py-2 px-2">{t.common.date}</th>
-                  <th className="py-2 px-2">{lang === 'bn' ? 'রোগী' : 'Patient'}</th>
-                  <th className="py-2 px-2">{lang === 'bn' ? 'উৎস ও রেফারার' : 'Source & Referrer'}</th>
-                  <th className="py-2 px-2">{lang === 'bn' ? 'টেস্টসমূহ' : 'Tests'}</th>
-                  <th className="py-2 px-2">{lang === 'bn' ? 'জমা / যাচাই' : 'Sub / Ver'}</th>
-                  <th className="py-2 px-2">{t.common.status}</th>
+                <tr className="border-b-2 border-slate-900 bg-slate-100">
+                  <th className="py-2 px-3 w-20 border-r border-slate-400 text-center">
+                    {lang === 'bn' ? 'ক্রমিক' : 'SL'}
+                  </th>
+                  <th className="py-2 px-3 border-r border-slate-400">
+                    {lang === 'bn' ? 'রোগীর নাম' : 'Patient Name'}
+                  </th>
+                  <th className="py-2 px-3">
+                    {lang === 'bn' ? 'পিসি ডাক্তারের নাম' : 'PC Doctor Name'}
+                  </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200">
-                {filtered.map((rp) => (
-                  <tr key={rp.rpId}>
-                    <td className="py-2 px-2 font-mono">{rp.rpId}</td>
-                    <td className="py-2 px-2 tabular-nums">{formatDisplayDate(rp.date)}</td>
-                    <td className="py-2 px-2">
+              <tbody>
+                {visibleRecords.map((rp, idx) => (
+                  <tr key={rp.rpId} className="border-b border-slate-300">
+                    <td className="py-2 px-3 text-center font-semibold tabular-nums border-r border-slate-300">
+                      {idx + 1}
+                    </td>
+                    <td className="py-2 px-3 font-medium border-r border-slate-300">
                       {rp.patientName}
-                      {rp.patientMobile ? ` (${rp.patientMobile})` : ''}
                     </td>
-                    <td className="py-2 px-2">
-                      {rp.sourcePersonName} ({getReferralSourceLabel(rp.referralSourceType, lang)})
-                    </td>
-                    <td className="py-2 px-2">{rp.diagnosticTests || '-'}</td>
-                    <td className="py-2 px-2">
-                      {rp.submittedBy || '-'} / {rp.verifiedBy || '-'}
-                    </td>
-                    <td className="py-2 px-2 font-semibold">{t.statuses[rp.rpStatus]}</td>
+                    <td className="py-2 px-3">{rp.sourcePersonName || '-'}</td>
                   </tr>
                 ))}
+                {visibleRecords.length === 0 && (
+                  <tr>
+                    <td colSpan={3} className="py-8 text-center text-slate-500">
+                      {t.common.noRecords}
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </PrintReportLayout>
         </div>
       ) : (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-2xs">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
               <thead>
-                <tr className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
-                  <th className="py-3 px-3 w-10">
-                    <button
-                      type="button"
-                      onClick={toggleSelectAll}
-                      className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${
-                        selectableRows.length > 0 && selectedRecords.length === selectableRows.length
-                          ? 'bg-[#F26722] border-[#F26722] text-white'
-                          : 'bg-white border-slate-300'
-                      }`}
-                      title={lang === 'bn' ? 'সব সিলেক্ট করুন' : 'Select All'}
-                    >
-                      {selectableRows.length > 0 && selectedRecords.length === selectableRows.length && (
-                        <Check className="w-3 h-3" />
-                      )}
-                    </button>
+                <tr className="bg-orange-50/70 border-b border-orange-200 text-xs text-[#5C1F05]">
+                  <th className="py-3 px-4 w-20 text-center font-bold">
+                    {lang === 'bn' ? 'ক্রমিক' : 'SL'}
                   </th>
-                  <th className="py-3 px-3 font-semibold">{t.common.date}</th>
-                  <th className="py-3 px-3 font-semibold">{lang === 'bn' ? 'RP / রেফারেল আইডি' : 'RP / Referral ID'}</th>
-                  <th className="py-3 px-3 font-semibold">{lang === 'bn' ? 'রোগী' : 'Patient'}</th>
-                  <th className="py-3 px-3 font-semibold">{lang === 'bn' ? 'উৎস ও রেফারার' : 'Source & Referrer'}</th>
-                  <th className="py-3 px-3 font-semibold">{lang === 'bn' ? 'জমা ও যাচাই' : 'Submitted / Verified'}</th>
-                  <th className="py-3 px-3 font-semibold">{t.common.status}</th>
-                  <th className="py-3 px-4 font-semibold text-right">{t.common.actions}</th>
+                  <th className="py-3 px-4 font-bold">
+                    {lang === 'bn' ? 'রোগীর নাম' : 'Patient Name'}
+                  </th>
+                  <th className="py-3 px-4 font-bold">
+                    {lang === 'bn' ? 'পিসি ডাক্তারের নাম' : 'PC Doctor Name'}
+                  </th>
+                  <th className="py-3 px-4 w-32 text-right font-bold">
+                    {lang === 'bn' ? 'এডিট' : 'Edit'}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filtered.map((rp) => {
-                  const locked = rp.rpStatus === 'Verified' && !isSuperAdmin;
-                  const canSelect = !locked && rp.rpStatus !== 'Cancelled';
-                  const isChecked = selectedIds.includes(rp.rpId);
-                  return (
-                    <tr
-                      key={rp.rpId}
-                      className={`hover:bg-slate-50/70 ${isChecked ? 'bg-[#FFF8F3]' : ''}`}
-                    >
-                      <td className="py-3 px-3">
-                        {canSelect ? (
+                {visibleRecords.map((rp, idx) => (
+                  <tr
+                    key={rp.rpId}
+                    className={`hover:bg-orange-50/35 ${
+                      editingRp?.rpId === rp.rpId ? 'bg-[#FFF0E6]' : ''
+                    }`}
+                  >
+                    <td className="py-3 px-4 text-center font-bold text-[#F26722] tabular-nums">
+                      {idx + 1}
+                    </td>
+                    <td className="py-3 px-4 font-semibold text-slate-900">
+                      {rp.patientName}
+                    </td>
+                    <td className="py-3 px-4 text-slate-800">
+                      {rp.sourcePersonName || '-'}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleStartEdit(rp)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-orange-200 bg-white hover:bg-orange-50 text-[#C9480B] text-xs font-semibold cursor-pointer"
+                          title={lang === 'bn' ? 'এডিট করুন' : 'Edit'}
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                          <span>{lang === 'bn' ? 'এডিট' : 'Edit'}</span>
+                        </button>
+                        {(isSuperAdmin || !rp.referralId) && (
                           <button
                             type="button"
-                            onClick={() => toggleSelect(rp.rpId)}
-                            className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${
-                              isChecked
-                                ? 'bg-[#F26722] border-[#F26722] text-white'
-                                : 'bg-white border-slate-300'
-                            }`}
+                            onClick={() => handleArchive(rp)}
+                            className="p-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 cursor-pointer"
+                            title={lang === 'bn' ? 'মুছে ফেলুন' : 'Delete'}
                           >
-                            {isChecked && <Check className="w-3 h-3" />}
+                            <Archive className="w-3.5 h-3.5" />
                           </button>
-                        ) : null}
-                      </td>
-                      <td className="py-3 px-3 tabular-nums text-xs text-slate-600 whitespace-nowrap">
-                        {formatDisplayDate(rp.date)}
-                      </td>
-                      <td className="py-3 px-3 font-mono text-xs whitespace-nowrap">
-                        <p className="font-semibold text-[#F26722]">{rp.rpId}</p>
-                        <p className="text-slate-400">{rp.referralId}</p>
-                      </td>
-                      <td className="py-3 px-3">
-                        <p className="font-semibold text-slate-900">{rp.patientName}</p>
-                        {rp.patientMobile && (
-                          <p className="text-xs text-slate-500 tabular-nums">{rp.patientMobile}</p>
                         )}
-                      </td>
-                      <td className="py-3 px-3 text-xs">
-                        <p className="font-semibold text-slate-800">{rp.sourcePersonName}</p>
-                        <p className="text-slate-500">{getReferralSourceLabel(rp.referralSourceType, lang)}</p>
-                        {rp.diagnosticTests && (
-                          <p className="text-slate-600 mt-0.5">{rp.diagnosticTests}</p>
-                        )}
-                        {rp.notes && <p className="text-slate-400 mt-0.5">{rp.notes}</p>}
-                      </td>
-                      <td className="py-3 px-3 text-xs text-slate-600 whitespace-nowrap">
-                        <p>
-                          {lang === 'bn' ? 'জমা' : 'Sub'}:{' '}
-                          <span className="font-medium text-slate-800">{rp.submittedBy || '-'}</span>
-                        </p>
-                        <p>
-                          {lang === 'bn' ? 'যাচাই' : 'Ver'}:{' '}
-                          <span className="font-medium text-slate-800">{rp.verifiedBy || '-'}</span>
-                        </p>
-                      </td>
-                      <td className="py-3 px-3 text-xs font-semibold whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-md border ${
-                            rp.rpStatus === 'Verified'
-                              ? 'bg-emerald-50 border-emerald-200 text-[#047857]'
-                              : rp.rpStatus === 'Submitted'
-                              ? 'bg-[#FFF0E6] border-[#F26722]/30 text-[#C9480B]'
-                              : rp.rpStatus === 'Cancelled'
-                              ? 'bg-slate-100 border-slate-200 text-slate-500'
-                              : 'bg-amber-50 border-amber-200 text-amber-800'
-                          }`}
-                        >
-                          {t.statuses[rp.rpStatus]}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        {confirmArchiveId === rp.rpId ? (
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleArchive(rp)}
-                              className="px-2 py-1 rounded bg-[#BE123C] text-white text-xs font-medium"
-                            >
-                              {t.common.yes}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmArchiveId(null)}
-                              className="px-2 py-1 rounded border border-slate-300 text-xs"
-                            >
-                              {t.common.no}
-                            </button>
-                          </div>
-                        ) : locked ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-100 text-slate-500 text-xs">
-                            <Lock className="w-3 h-3" />
-                            {t.statuses.Verified}
-                          </span>
-                        ) : (
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingNoteRp(rp);
-                                setNoteText(rp.notes || '');
-                              }}
-                              className="p-1.5 rounded border border-slate-200 text-slate-600 hover:bg-slate-100"
-                              title={t.common.notes}
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            {rp.rpStatus === 'Not Submitted' && (
-                              <button
-                                type="button"
-                                disabled={saving}
-                                onClick={() => changeRpStatus(rp, 'Submitted')}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F26722] hover:bg-[#D95616] text-white text-xs font-semibold"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                {lang === 'bn' ? 'জমা দিন' : 'Submit'}
-                              </button>
-                            )}
-                            {rp.rpStatus !== 'Verified' && rp.rpStatus !== 'Cancelled' && (
-                              <button
-                                type="button"
-                                disabled={saving}
-                                onClick={() => changeRpStatus(rp, 'Verified')}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#047857] hover:bg-[#065f46] text-white text-xs font-semibold"
-                              >
-                                <ShieldCheck className="w-3.5 h-3.5" />
-                                {lang === 'bn' ? 'যাচাই' : 'Verify'}
-                              </button>
-                            )}
-                            {rp.rpStatus !== 'Cancelled' && rp.rpStatus !== 'Verified' && (
-                              <button
-                                type="button"
-                                disabled={saving}
-                                onClick={() => changeRpStatus(rp, 'Cancelled')}
-                                className="p-1.5 rounded border border-[#9A3406]/35 text-[#F26722] hover:bg-[#FFF0E6]"
-                                title={t.common.cancel}
-                              >
-                                <XCircle className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            {isSuperAdmin && (rp.rpStatus === 'Verified' || rp.rpStatus === 'Cancelled') && (
-                              <button
-                                type="button"
-                                disabled={saving}
-                                onClick={() => changeRpStatus(rp, 'Submitted')}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-200 text-amber-800 hover:bg-amber-50 text-xs font-medium"
-                                title={lang === 'bn' ? 'পুনরায় খুলুন' : 'Reopen to Submitted'}
-                              >
-                                <RotateCcw className="w-3.5 h-3.5" />
-                                {lang === 'bn' ? 'খুলুন' : 'Reopen'}
-                              </button>
-                            )}
-                            {isSuperAdmin && (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmArchiveId(rp.rpId)}
-                                className="p-1.5 rounded border border-[#9A3406]/35 text-[#F26722] hover:bg-[#FFF0E6]"
-                                title={t.common.archive}
-                              >
-                                <Archive className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-                {filtered.length === 0 && (
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+                {visibleRecords.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="py-10 text-center text-sm text-slate-500">
+                    <td colSpan={4} className="py-10 text-center text-sm text-slate-500">
                       {t.common.noRecords}
                     </td>
                   </tr>

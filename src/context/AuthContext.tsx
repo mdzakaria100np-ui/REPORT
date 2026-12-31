@@ -41,7 +41,7 @@ export const DEFAULT_SETTINGS: Omit<
   softwareTitleBn: 'এলবি হাসপাতাল রিপোর্ট ডেলিভারি ও কাউন্টার ম্যানেজমেন্ট সিস্টেম',
   addressEn: 'FM Tower, Noapara, Abhaynagar, Jashore.',
   addressBn: 'FM টাওয়ার। নওয়াপাড়া। অভয়নগর। যশোর।',
-  phone: '01776-500888',
+  phone: '01711-488344',
   defaultLanguage: 'bn',
   inChargeDefaultName: 'Department In-Charge',
   whatsappIntegrationNote:
@@ -281,7 +281,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const sSnap = await getDoc(doc(db, 'settings', 'hospital_config'));
         if (sSnap.exists()) {
-          const loaded = sSnap.data() as HospitalSettings;
+          const rawLoaded = sSnap.data() as HospitalSettings;
+          const normalizedPhone =
+            !rawLoaded.phone ||
+            rawLoaded.phone.includes('01776') ||
+            rawLoaded.phone.includes('500888')
+              ? '01711-488344'
+              : rawLoaded.phone;
+          const loaded: HospitalSettings = { ...rawLoaded, phone: normalizedPhone };
           setSettings(loaded);
           if (
             !userToggledLangRef.current &&
@@ -523,7 +530,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const isSuperAdmin = userAccount?.role === 'super_admin';
 
   const hasPermission = (mod: PageKey): boolean => {
-    if (mod === 'important_links') return Boolean(userAccount);
+    if (
+      mod === 'important_links' ||
+      mod === 'serial_summary' ||
+      mod === 'fm_hotel' ||
+      mod === 'fm_restaurant' ||
+      mod === 'fm_convention'
+    ) {
+      return Boolean(userAccount);
+    }
     if (isSuperAdmin) return true;
     if (!permissions) return false;
     return Boolean(permissions[mod]);

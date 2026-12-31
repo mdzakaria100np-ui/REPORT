@@ -1,6 +1,7 @@
 import { FormEvent, useMemo, useState } from 'react';
 import { Archive, Edit2, FileSpreadsheet, History, Plus, Power, Printer, Search } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useConfirm } from '../context/ConfirmContext';
 import { useHospitalData } from '../context/HospitalDataContext';
 import { TRANSLATIONS } from '../i18n/translations';
 import { ActiveStatus, DiagnosticTest, getReportCategoryLabel, REPORT_CATEGORY_OPTIONS, ReportCategory } from '../types/hospital';
@@ -8,6 +9,7 @@ import { saveTestWithPriceHistory, softArchiveRecord } from '../services/firesto
 import { formatBDT, formatDisplayDate, generateRecordId, getDhakaDateString, roundMoney } from '../utils/timezone';
 import { exportToExcel } from '../utils/exportUtils';
 import { PrintReportLayout } from '../components/PrintReportLayout';
+import { DateInput } from '../components/DateInput';
 import { DiseaseTestGuideSection } from '../components/DiseaseTestGuideSection';
 import { DISEASE_TEST_GUIDE } from '../data/diseaseTestGuide';
 
@@ -19,6 +21,7 @@ interface TestPricesPageProps {
 
 export function TestPricesPage({ onToast }: TestPricesPageProps) {
   const { lang, userAccount, demoMode, hasPermission, isSuperAdmin, settings } = useAuth();
+  const confirm = useConfirm();
   const { tests, priceHistory, refreshAll, setDemoStore } = useHospitalData();
   const t = TRANSLATIONS[lang];
 
@@ -245,6 +248,20 @@ export function TestPricesPage({ onToast }: TestPricesPageProps) {
   };
 
   const handleArchive = async (item: DiagnosticTest) => {
+    const ok = await confirm({
+      title: lang === 'bn' ? 'টেস্ট আর্কাইভ করার সতর্কতা' : 'Confirm Archive Test',
+      message:
+        lang === 'bn'
+          ? `আপনি কি টেস্ট "${item.testName}" আর্কাইভ/মুছে ফেলতে চান?`
+          : `Are you sure you want to archive test "${item.testName}"?`,
+      confirmText: lang === 'bn' ? 'হ্যাঁ, আর্কাইভ করুন' : 'Yes, Archive',
+      cancelText: lang === 'bn' ? 'না, ফিরে যান' : 'No, Keep',
+      variant: 'danger',
+    });
+    if (!ok) {
+      setConfirmArchiveId(null);
+      return;
+    }
     try {
       if (demoMode) {
         setDemoStore((prev) => ({
@@ -525,8 +542,7 @@ export function TestPricesPage({ onToast }: TestPricesPageProps) {
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 {lang === 'bn' ? 'কার্যকর তারিখ' : 'Effective Date'}
               </label>
-              <input
-                type="date"
+              <DateInput
                 value={form.effectiveDate}
                 onChange={(e) => setForm({ ...form, effectiveDate: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"

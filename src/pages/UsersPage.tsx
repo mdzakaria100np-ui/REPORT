@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useConfirm } from '../context/ConfirmContext';
 import { useHospitalData } from '../context/HospitalDataContext';
 import { TRANSLATIONS } from '../i18n/translations';
 import {
@@ -96,6 +97,7 @@ const DEMO_USERS_SEED: UserAccount[] = [];
 
 export function UsersPage({ onToast }: UsersPageProps) {
   const { lang, userAccount, demoMode, isSuperAdmin } = useAuth();
+  const confirm = useConfirm();
   const { staff } = useHospitalData();
   const t = TRANSLATIONS[lang];
 
@@ -515,6 +517,19 @@ export function UsersPage({ onToast }: UsersPageProps) {
 
   const updateInviteStatus = async (inv: AuthorizedEmail, nextStatus: 'Pending' | 'Revoked') => {
     if (!userAccount || demoMode) return;
+    if (nextStatus === 'Revoked') {
+      const ok = await confirm({
+        title: lang === 'bn' ? 'আমন্ত্রণ বাতিলের সতর্কতা' : 'Confirm Revoke Invite',
+        message:
+          lang === 'bn'
+            ? `আপনি কি "${inv.email}"-এর আমন্ত্রণ বাতিল করতে চান?`
+            : `Are you sure you want to revoke the invite for "${inv.email}"?`,
+        confirmText: lang === 'bn' ? 'হ্যাঁ, বাতিল করুন' : 'Yes, Revoke',
+        cancelText: lang === 'bn' ? 'না, থাকুক' : 'No, Keep',
+        variant: 'danger',
+      });
+      if (!ok) return;
+    }
     const key = inv.id || emailToInviteId(inv.email);
     try {
       await updateDoc(doc(db, 'authorized_emails', key), {

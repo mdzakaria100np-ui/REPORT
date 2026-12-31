@@ -6,7 +6,7 @@ import { getWeekdayFromDateString, shiftDateString, WeekdayKey } from '../utils/
  * Updated from the latest printed chamber schedule & visiting fee sheet
  * (WhatsApp_Image_2026-12-27_at_7.48.25_PM_fb197379.jpeg), enriched with
  * degrees/designations from the official hospital poster (DOCTORS_LIST).
- * Hotline used as default booking serial number: 01776-500888
+ * Hotline used as default booking serial number: 01711-488344
  *
  * 26 active unique doctors match the printed sheet 1-to-1 (ordered by day:
  * Sat → Sun → Mon → Tue → Wed → Thu → Fri → Sat–Thu → Fri/Sun/Tue/Thu),
@@ -15,7 +15,7 @@ import { getWeekdayFromDateString, shiftDateString, WeekdayKey } from '../utils/
  * overrides the built-in entry automatically.
  */
 
-export const HOSPITAL_SERIAL_PHONE = '01776-500888';
+export const HOSPITAL_SERIAL_PHONE = '01711-488344';
 
 export const CHAMBER_DAY_ORDER: WeekdayKey[] = ['Sat', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
 

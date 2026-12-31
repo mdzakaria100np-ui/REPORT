@@ -1,4 +1,4 @@
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   Check,
@@ -17,6 +17,15 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useConfirm } from '../context/ConfirmContext';
+import { isSupabaseConfigured, sbGetDoc, sbSetDoc } from '../lib/supabase';
+
+const LINKS_SETTINGS_DOC_ID = 'important_links_config';
+
+interface ImportantLinksConfig {
+  customLinks: PortalLink[];
+  overrides: Record<string, { titleBn?: string; titleEn?: string; descBn?: string; url?: string }>;
+}
 
 interface ImportantLinksPageProps {
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
@@ -360,13 +369,67 @@ function loadOverrides(): Record<string, { titleBn?: string; titleEn?: string; d
 }
 
 export function ImportantLinksPage({ onToast }: ImportantLinksPageProps) {
-  const { lang, isSuperAdmin } = useAuth();
+  const { lang, isSuperAdmin, demoMode, userAccount } = useAuth();
+  const confirm = useConfirm();
   const [searchTerm, setSearchTerm] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [customLinks, setCustomLinks] = useState<PortalLink[]>(() => loadCustomLinks());
   const [overrides, setOverrides] = useState<
     Record<string, { titleBn?: string; titleEn?: string; descBn?: string; url?: string }>
   >(() => loadOverrides());
+
+  // Load synced links from Supabase settings table
+  useEffect(() => {
+    if (demoMode || !isSupabaseConfigured) return;
+    let active = true;
+    sbGetDoc<ImportantLinksConfig>('settings', LINKS_SETTINGS_DOC_ID)
+      .then((doc) => {
+        if (!active || !doc) return;
+        if (Array.isArray(doc.customLinks)) {
+          const safe = doc.customLinks.filter(
+            (item) => item && typeof item.url === 'string' && isSafeHttpUrl(item.url)
+          );
+          setCustomLinks(safe);
+          try {
+            window.localStorage.setItem(STORAGE_KEY_CUSTOM, JSON.stringify(safe));
+          } catch {
+            // ignore
+          }
+        }
+        if (doc.overrides && typeof doc.overrides === 'object') {
+          setOverrides(doc.overrides);
+          try {
+            window.localStorage.setItem(STORAGE_KEY_OVERRIDES, JSON.stringify(doc.overrides));
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch((err) => console.warn('Could not load synced links:', err));
+    return () => {
+      active = false;
+    };
+  }, [demoMode]);
+
+  const persistLinksConfig = async (
+    nextCustom: PortalLink[],
+    nextOverrides: Record<string, { titleBn?: string; titleEn?: string; descBn?: string; url?: string }>
+  ) => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY_CUSTOM, JSON.stringify(nextCustom));
+      window.localStorage.setItem(STORAGE_KEY_OVERRIDES, JSON.stringify(nextOverrides));
+    } catch {
+      // ignore storage errors
+    }
+    if (!demoMode && isSupabaseConfigured && isSuperAdmin) {
+      await sbSetDoc(
+        'settings',
+        LINKS_SETTINGS_DOC_ID,
+        { customLinks: nextCustom, overrides: nextOverrides },
+        userAccount?.uid
+      );
+    }
+  };
 
   const [showModal, setShowModal] = useState(false);
   const [editingLink, setEditingLink] = useState<PortalLink | null>(null);
@@ -482,7 +545,7 @@ export function ImportantLinksPage({ onToast }: ImportantLinksPageProps) {
     setShowModal(true);
   };
 
-  const handleSaveLink = (e: FormEvent) => {
+  const handleSaveLink = async (e: FormEvent) => {
     e.preventDefault();
     const cleanUrl = formUrl.trim();
     if (!formTitle.trim() || !isSafeHttpUrl(cleanUrl)) {
@@ -495,62 +558,107 @@ export function ImportantLinksPage({ onToast }: ImportantLinksPageProps) {
       return;
     }
 
-    if (editingLink?.isBuiltin) {
-      const next = {
-        ...overrides,
-        [editingLink.id]: {
+    try {
+      if (editingLink?.isBuiltin) {
+        const next = {
+          ...overrides,
+          [editingLink.id]: {
+            titleBn: formTitle.trim(),
+            titleEn: formTitle.trim(),
+            descBn: formDesc.trim(),
+            url: cleanUrl,
+          },
+        };
+        setOverrides(next);
+        await persistLinksConfig(customLinks, next);
+        onToast(
+          'success',
+          lang === 'bn'
+            ? 'লিংকের তথ্য আপডেট ও সকল ডিভাইসে সিঙ্ক হয়েছে।'
+            : 'Link updated and synced across all devices.'
+        );
+      } else if (editingLink) {
+        const next = customLinks.map((c) =>
+          c.id === editingLink.id
+            ? {
+                ...c,
+                category: formCategory,
+                titleBn: formTitle.trim(),
+                titleEn: formTitle.trim(),
+                descBn: formDesc.trim(),
+                descEn: formDesc.trim(),
+                url: cleanUrl,
+              }
+            : c
+        );
+        setCustomLinks(next);
+        await persistLinksConfig(next, overrides);
+        onToast(
+          'success',
+          lang === 'bn'
+            ? 'লিংক আপডেট ও সকল ডিভাইসে সিঙ্ক হয়েছে।'
+            : 'Link updated and synced across all devices.'
+        );
+      } else {
+        const added: PortalLink = {
+          id: `custom-${Date.now()}`,
+          category: formCategory,
           titleBn: formTitle.trim(),
           titleEn: formTitle.trim(),
           descBn: formDesc.trim(),
+          descEn: formDesc.trim(),
           url: cleanUrl,
-        },
-      };
-      setOverrides(next);
-      window.localStorage.setItem(STORAGE_KEY_OVERRIDES, JSON.stringify(next));
-      onToast('success', lang === 'bn' ? 'লিংকের তথ্য আপডেট হয়েছে।' : 'Link updated.');
-    } else if (editingLink) {
-      const next = customLinks.map((c) =>
-        c.id === editingLink.id
-          ? {
-              ...c,
-              category: formCategory,
-              titleBn: formTitle.trim(),
-              titleEn: formTitle.trim(),
-              descBn: formDesc.trim(),
-              descEn: formDesc.trim(),
-              url: cleanUrl,
-            }
-          : c
+          badgeBn: formCategory === 'ours' ? 'আমাদের লিংক' : 'যুক্ত লিংক',
+          badgeEn: formCategory === 'ours' ? 'Our Link' : 'Custom',
+        };
+        const next = [...customLinks, added];
+        setCustomLinks(next);
+        await persistLinksConfig(next, overrides);
+        onToast(
+          'success',
+          lang === 'bn'
+            ? 'নতুন লিংক যোগ ও সকল ডিভাইসে সিঙ্ক হয়েছে।'
+            : 'New link added and synced across all devices.'
+        );
+      }
+      setShowModal(false);
+    } catch (err) {
+      onToast(
+        'error',
+        (err as Error).message ||
+          (lang === 'bn' ? 'সার্ভারে সিঙ্ক করতে সমস্যা হয়েছে।' : 'Failed to sync link.')
       );
-      setCustomLinks(next);
-      window.localStorage.setItem(STORAGE_KEY_CUSTOM, JSON.stringify(next));
-      onToast('success', lang === 'bn' ? 'লিংক আপডেট হয়েছে।' : 'Link updated.');
-    } else {
-      const added: PortalLink = {
-        id: `custom-${Date.now()}`,
-        category: formCategory,
-        titleBn: formTitle.trim(),
-        titleEn: formTitle.trim(),
-        descBn: formDesc.trim(),
-        descEn: formDesc.trim(),
-        url: cleanUrl,
-        badgeBn: formCategory === 'ours' ? 'আমাদের লিংক' : 'যুক্ত লিংক',
-        badgeEn: formCategory === 'ours' ? 'Our Link' : 'Custom',
-      };
-      const next = [...customLinks, added];
-      setCustomLinks(next);
-      window.localStorage.setItem(STORAGE_KEY_CUSTOM, JSON.stringify(next));
-      onToast('success', lang === 'bn' ? 'নতুন লিংক যোগ করা হয়েছে।' : 'New link added.');
     }
-
-    setShowModal(false);
   };
 
-  const handleDeleteCustom = (id: string) => {
+  const handleDeleteCustom = async (id: string) => {
+    const target = customLinks.find((c) => c.id === id);
+    const ok = await confirm({
+      title: lang === 'bn' ? 'লিংক মুছে ফেলার সতর্কতা' : 'Confirm Delete Link',
+      message:
+        lang === 'bn'
+          ? `আপনি কি "${target?.titleBn || target?.titleEn || 'এই লিংকটি'}" মুছে ফেলতে চান?`
+          : `Are you sure you want to delete "${target?.titleEn || target?.titleBn || 'this link'}"?`,
+      confirmText: lang === 'bn' ? 'হ্যাঁ, মুছে ফেলুন' : 'Yes, Delete',
+      cancelText: lang === 'bn' ? 'না, থাকুক' : 'No, Keep',
+      variant: 'danger',
+    });
+    if (!ok) return;
     const next = customLinks.filter((c) => c.id !== id);
     setCustomLinks(next);
-    window.localStorage.setItem(STORAGE_KEY_CUSTOM, JSON.stringify(next));
-    onToast('info', lang === 'bn' ? 'লিংকটি সরানো হয়েছে।' : 'Link removed.');
+    try {
+      await persistLinksConfig(next, overrides);
+      onToast(
+        'info',
+        lang === 'bn' ? 'লিংকটি সকল ডিভাইস থেকে সরানো হয়েছে।' : 'Link removed and synced.'
+      );
+    } catch (err) {
+      onToast(
+        'error',
+        (err as Error).message ||
+          (lang === 'bn' ? 'সার্ভার থেকে সরাতে সমস্যা হয়েছে।' : 'Failed to sync removal.')
+      );
+    }
   };
 
   return (

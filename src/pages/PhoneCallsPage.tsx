@@ -6,6 +6,7 @@ import { TRANSLATIONS } from '../i18n/translations';
 import { CallStatus, PhoneCall } from '../types/hospital';
 import { savePhoneCall } from '../services/firestoreService';
 import { formatDisplayDate, formatDisplayTime12h, generateRecordId, getDhakaDateString, getDhakaDisplayTime, isValidBdPhone } from '../utils/timezone';
+import { DateInput } from '../components/DateInput';
 
 interface PhoneCallsPageProps {
   onToast: (type: 'success' | 'error' | 'info', text: string) => void;
@@ -103,11 +104,11 @@ export function PhoneCallsPage({ onToast }: PhoneCallsPageProps) {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!form.callerName.trim() || !form.mobile.trim() || !form.subject.trim() || !form.handledBy.trim()) {
+    if (!form.callerName.trim() || !form.subject.trim() || !form.handledBy.trim()) {
       onToast('error', t.common.requiredField);
       return;
     }
-    if (!isValidBdPhone(form.mobile)) {
+    if (form.mobile.trim() && !isValidBdPhone(form.mobile)) {
       onToast('error', t.common.invalidPhone);
       return;
     }
@@ -215,8 +216,7 @@ export function PhoneCallsPage({ onToast }: PhoneCallsPageProps) {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">{t.common.date} *</label>
-              <input
-                type="date"
+              <DateInput
                 value={form.date}
                 onChange={(e) => setForm({ ...form, date: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
@@ -250,14 +250,13 @@ export function PhoneCallsPage({ onToast }: PhoneCallsPageProps) {
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'মোবাইল নম্বর *' : 'Mobile Number *'}
+                {lang === 'bn' ? 'মোবাইল নম্বর (ঐচ্ছিক)' : 'Mobile Number (optional)'}
               </label>
               <input
                 type="text"
                 value={form.mobile}
                 onChange={(e) => setForm({ ...form, mobile: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
-                required
               />
             </div>
 
@@ -366,8 +365,7 @@ export function PhoneCallsPage({ onToast }: PhoneCallsPageProps) {
                 {lang === 'bn' ? 'ফলো-আপ প্রয়োজন' : 'Follow-up Required'}
               </label>
               {form.followUpRequired && (
-                <input
-                  type="date"
+                <DateInput
                   value={form.followUpDate}
                   onChange={(e) => setForm({ ...form, followUpDate: e.target.value })}
                   className="flex-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg tabular-nums"

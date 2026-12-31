@@ -108,38 +108,38 @@ export function HospitalDataProvider({ children }: { children: ReactNode }) {
       const tasks: Promise<void>[] = [];
 
       tasks.push(
-        fetchCollectionRecords<StaffMember>('staff', 300).then((d) => setStaff(d.filter((x) => !x.isDeleted))),
-        fetchCollectionRecords<MarketingPerson>('marketing_persons', 200).then((d) => setMarketingPersons(d.filter((x) => !x.isDeleted))),
-        fetchCollectionRecords<DailyNotice>('daily_notices', 50).then((d) => setDailyNotices(d.filter((x) => !x.isDeleted)))
+        fetchCollectionRecords<StaffMember>('staff', 0).then((d) => setStaff(d.filter((x) => !x.isDeleted))),
+        fetchCollectionRecords<MarketingPerson>('marketing_persons', 0).then((d) => setMarketingPersons(d.filter((x) => !x.isDeleted))),
+        fetchCollectionRecords<DailyNotice>('daily_notices', 0).then((d) => setDailyNotices(d.filter((x) => !x.isDeleted)))
       );
 
       if (canDoctors) {
         tasks.push(
-          fetchCollectionRecords<Doctor>('doctors', 250).then((d) =>
+          fetchCollectionRecords<Doctor>('doctors', 0).then((d) =>
             setDoctors(mergeOfficialChamberDoctors(d))
           )
         );
       }
-      if (canPatients) tasks.push(fetchCollectionRecords<Patient>('patients', 400).then((d) => setPatients(d.filter((x) => !x.isDeleted))));
-      if (canAppointments) tasks.push(fetchCollectionRecords<Appointment>('appointments', 400).then((d) => setAppointments(d.filter((x) => !x.isDeleted))));
-      if (canReportEntry) tasks.push(fetchCollectionRecords<ReportEntry>('report_entries', 400).then((d) => setReportEntries(d.filter((x) => !x.isDeleted))));
-      if (canReportDelivery) tasks.push(fetchCollectionRecords<ReportDelivery>('report_deliveries', 400).then((d) => setReportDeliveries(d.filter((x) => !x.isDeleted))));
-      if (canCalls) tasks.push(fetchCollectionRecords<PhoneCall>('phone_calls', 300).then((d) => setPhoneCalls(d.filter((x) => !x.isDeleted))));
-      if (canReferrals) tasks.push(fetchCollectionRecords<Referral>('referrals', 400).then((d) => setReferrals(d.filter((x) => !x.isDeleted))));
-      if (canRp) tasks.push(fetchCollectionRecords<RpRecord>('rp_records', 400).then((d) => setRpRecords(d.filter((x) => !x.isDeleted))));
+      if (canPatients) tasks.push(fetchCollectionRecords<Patient>('patients', 0).then((d) => setPatients(d.filter((x) => !x.isDeleted))));
+      if (canAppointments) tasks.push(fetchCollectionRecords<Appointment>('appointments', 0).then((d) => setAppointments(d.filter((x) => !x.isDeleted))));
+      if (canReportEntry) tasks.push(fetchCollectionRecords<ReportEntry>('report_entries', 0).then((d) => setReportEntries(d.filter((x) => !x.isDeleted))));
+      if (canReportDelivery) tasks.push(fetchCollectionRecords<ReportDelivery>('report_deliveries', 0).then((d) => setReportDeliveries(d.filter((x) => !x.isDeleted))));
+      if (canCalls) tasks.push(fetchCollectionRecords<PhoneCall>('phone_calls', 0).then((d) => setPhoneCalls(d.filter((x) => !x.isDeleted))));
+      if (canReferrals) tasks.push(fetchCollectionRecords<Referral>('referrals', 0).then((d) => setReferrals(d.filter((x) => !x.isDeleted))));
+      if (canRp) tasks.push(fetchCollectionRecords<RpRecord>('rp_records', 0).then((d) => setRpRecords(d.filter((x) => !x.isDeleted))));
       if (canTests) {
         tasks.push(
-          fetchCollectionRecords<DiagnosticTest>('tests', 400).then((d) =>
+          fetchCollectionRecords<DiagnosticTest>('tests', 0).then((d) =>
             setTests(mergeOfficialTests(d))
           )
         );
       }
-      if (canPriceHistory) tasks.push(fetchCollectionRecords<PriceHistory>('price_history', 300).then(setPriceHistory));
-      if (canOt) tasks.push(fetchCollectionRecords<OtRecord>('ot_records', 300).then((d) => setOtRecords(d.filter((x) => !x.isDeleted))));
-      if (canUs) tasks.push(fetchCollectionRecords<DailyModalityAccount>('ultrasound_accounts', 300).then((d) => setUltrasoundAccounts(d.filter((x) => !x.isDeleted))));
-      if (canEcg) tasks.push(fetchCollectionRecords<DailyModalityAccount>('ecg_accounts', 300).then((d) => setEcgAccounts(d.filter((x) => !x.isDeleted))));
-      if (canClosures) tasks.push(fetchCollectionRecords<MonthlyAccountClosure>('monthly_account_closures', 100).then(setMonthlyClosures));
-      if (canAudit) tasks.push(fetchCollectionRecords<AuditLog>('audit_logs', 300).then(setAuditLogs));
+      if (canPriceHistory) tasks.push(fetchCollectionRecords<PriceHistory>('price_history', 0).then(setPriceHistory));
+      if (canOt) tasks.push(fetchCollectionRecords<OtRecord>('ot_records', 0).then((d) => setOtRecords(d.filter((x) => !x.isDeleted))));
+      if (canUs) tasks.push(fetchCollectionRecords<DailyModalityAccount>('ultrasound_accounts', 0).then((d) => setUltrasoundAccounts(d.filter((x) => !x.isDeleted))));
+      if (canEcg) tasks.push(fetchCollectionRecords<DailyModalityAccount>('ecg_accounts', 0).then((d) => setEcgAccounts(d.filter((x) => !x.isDeleted))));
+      if (canClosures) tasks.push(fetchCollectionRecords<MonthlyAccountClosure>('monthly_account_closures', 0).then(setMonthlyClosures));
+      if (canAudit) tasks.push(fetchCollectionRecords<AuditLog>('audit_logs', 0).then(setAuditLogs));
 
       await Promise.allSettled(tasks);
     } finally {

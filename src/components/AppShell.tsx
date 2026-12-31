@@ -3,6 +3,7 @@ import {
   Activity,
   BarChart3,
   BookOpen,
+  Building2,
   CalendarClock,
   ClipboardCheck,
   FileCheck2,
@@ -10,6 +11,7 @@ import {
   FlaskConical,
   HeartPulse,
   History,
+  Hotel,
   Languages,
   LayoutDashboard,
   Link2,
@@ -26,6 +28,7 @@ import {
   UserCog,
   Users,
   UserSquare2,
+  UtensilsCrossed,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -33,6 +36,7 @@ import { useHospitalData } from '../context/HospitalDataContext';
 import { TRANSLATIONS } from '../i18n/translations';
 import { PageKey } from '../types/hospital';
 import { HospitalLogo } from './HospitalLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 import { formatDisplayTime12h, getDhakaDisplayDateTime } from '../utils/timezone';
 
 interface AppShellProps {
@@ -66,10 +70,10 @@ const NAV_GROUPS: NavGroup[] = [
         headerIconBg: 'bg-gradient-to-br from-[#F26722] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
       },
       {
-        key: 'important_links',
-        icon: Link2,
-        iconTone: 'text-[#FFE484]',
-        headerIconBg: 'bg-gradient-to-br from-[#C9480B] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
+        key: 'serial_summary',
+        icon: BarChart3,
+        iconTone: 'text-[#FDE68A]',
+        headerIconBg: 'bg-gradient-to-br from-[#F26722] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
       },
     ],
   },
@@ -83,6 +87,60 @@ const NAV_GROUPS: NavGroup[] = [
         iconTone: 'text-amber-300',
         headerIconBg: 'bg-gradient-to-br from-[#C9480B] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
       },
+      {
+        key: 'report_entry',
+        icon: BookOpen,
+        iconTone: 'text-amber-300',
+        headerIconBg: 'bg-gradient-to-br from-[#C9480B] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
+      },
+      {
+        key: 'report_delivery',
+        icon: FileCheck2,
+        iconTone: 'text-[#FDE68A]',
+        headerIconBg: 'bg-gradient-to-br from-[#F26722] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
+      },
+      {
+        key: 'rp_register',
+        icon: ClipboardCheck,
+        iconTone: 'text-[#F7941D]',
+        headerIconBg: 'bg-gradient-to-br from-[#F26722] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
+      },
+      {
+        key: 'referrals',
+        icon: Share2,
+        iconTone: 'text-amber-300',
+        headerIconBg: 'bg-gradient-to-br from-[#F26722] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
+      },
+      {
+        key: 'phone_calls',
+        icon: PhoneCall,
+        iconTone: 'text-[#FDE68A]',
+        headerIconBg: 'bg-gradient-to-br from-[#C9480B] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
+      },
+      {
+        key: 'fm_hotel',
+        icon: Hotel,
+        iconTone: 'text-[#FFE484]',
+        headerIconBg: 'bg-gradient-to-br from-[#9A3406] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
+      },
+      {
+        key: 'fm_restaurant',
+        icon: UtensilsCrossed,
+        iconTone: 'text-[#FFE484]',
+        headerIconBg: 'bg-gradient-to-br from-[#7A2B06] to-[#F26722] border-b-2 border-[#5A1803] shadow-md',
+      },
+      {
+        key: 'fm_convention',
+        icon: Building2,
+        iconTone: 'text-[#FFE484]',
+        headerIconBg: 'bg-gradient-to-br from-[#5C1F05] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
+      },
+    ],
+  },
+  {
+    labelKey: 'diagnostics',
+    headingTone: 'text-amber-200/90',
+    items: [
       {
         key: 'patients',
         icon: UserSquare2,
@@ -106,48 +164,6 @@ const NAV_GROUPS: NavGroup[] = [
         icon: Megaphone,
         iconTone: 'text-[#FFE484]',
         headerIconBg: 'bg-gradient-to-br from-[#C9480B] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
-      },
-    ],
-  },
-  {
-    labelKey: 'diagnostics',
-    headingTone: 'text-amber-200/90',
-    items: [
-      {
-        key: 'report_entry',
-        icon: BookOpen,
-        iconTone: 'text-amber-300',
-        headerIconBg: 'bg-gradient-to-br from-[#C9480B] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
-      },
-      {
-        key: 'report_delivery',
-        icon: FileCheck2,
-        iconTone: 'text-[#FDE68A]',
-        headerIconBg: 'bg-gradient-to-br from-[#F26722] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
-      },
-      {
-        key: 'phone_calls',
-        icon: PhoneCall,
-        iconTone: 'text-[#FDE68A]',
-        headerIconBg: 'bg-gradient-to-br from-[#C9480B] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
-      },
-    ],
-  },
-  {
-    labelKey: 'referralsBilling',
-    headingTone: 'text-amber-200/90',
-    items: [
-      {
-        key: 'referrals',
-        icon: Share2,
-        iconTone: 'text-amber-300',
-        headerIconBg: 'bg-gradient-to-br from-[#F26722] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
-      },
-      {
-        key: 'rp_register',
-        icon: ClipboardCheck,
-        iconTone: 'text-[#F7941D]',
-        headerIconBg: 'bg-gradient-to-br from-[#F26722] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
       },
       {
         key: 'test_prices',
@@ -184,6 +200,12 @@ const NAV_GROUPS: NavGroup[] = [
         icon: BarChart3,
         iconTone: 'text-[#FDE68A]',
         headerIconBg: 'bg-gradient-to-br from-[#F26722] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
+      },
+      {
+        key: 'important_links',
+        icon: Link2,
+        iconTone: 'text-[#FFE484]',
+        headerIconBg: 'bg-gradient-to-br from-[#C9480B] to-[#F7941D] border-b-2 border-[#5A1803] shadow-md',
       },
     ],
   },
@@ -296,7 +318,13 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
       <nav className="sidebar-scroll flex-1 overflow-y-auto px-3 py-3 space-y-3">
         {NAV_GROUPS.map((group) => {
           const visibleItems = group.items.filter((item) =>
-            item.key === 'important_links' ? true : hasPermission(item.key)
+            item.key === 'important_links' ||
+            item.key === 'serial_summary' ||
+            item.key === 'fm_hotel' ||
+            item.key === 'fm_restaurant' ||
+            item.key === 'fm_convention'
+              ? true
+              : hasPermission(item.key)
           );
           if (visibleItems.length === 0) return null;
 
@@ -337,6 +365,7 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
             {userAccount?.roleLabel} · {userAccount?.email}
           </p>
         </div>
+        <PWAInstallButton variant="sidebar" />
         <button
           type="button"
           onClick={signOut}
@@ -439,6 +468,8 @@ export function AppShell({ activePage, onNavigate, children }: AppShellProps) {
                   <span className="hidden sm:inline">{lang === 'bn' ? 'রিফ্রেশ' : 'Refresh'}</span>
                 </button>
               )}
+
+              <PWAInstallButton variant="header" />
 
               <button
                 type="button"

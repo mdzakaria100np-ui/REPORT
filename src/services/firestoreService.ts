@@ -42,6 +42,7 @@ import {
 } from '../types/hospital';
 import {
   clampStr,
+  formatDisplayDate,
   generateRecordId,
   getClosureDocId,
   getDhakaDateString,
@@ -60,15 +61,14 @@ export interface ActorContext {
  */
 export async function fetchCollectionRecords<T>(
   collectionName: string,
-  maxDocs = 300,
+  maxDocs = 0,
   orderField = 'createdAt'
 ): Promise<T[]> {
   try {
-    const q = query(
-      collection(db, collectionName),
-      orderBy(orderField, 'desc'),
-      limit(maxDocs)
-    );
+    const q =
+      maxDocs > 0
+        ? query(collection(db, collectionName), orderBy(orderField, 'desc'), limit(maxDocs))
+        : query(collection(db, collectionName), orderBy(orderField, 'desc'));
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ ...(d.data() as T), docId: d.id }));
   } catch (error) {
@@ -373,7 +373,7 @@ export async function createAppointmentSafe(
           const existingDoc = await tx.get(aptRef);
           if (existingDoc.exists()) {
             const label = serialType === 'ReportShow' ? `R-${serialNumber}` : `#${serialNumber}`;
-            throw new Error(`SERIAL_DUPLICATE: Serial ${label} already exists for this doctor on ${dateStr}.`);
+            throw new Error(`SERIAL_DUPLICATE: Serial ${label} already exists for this doctor on ${formatDisplayDate(dateStr)}.`);
           }
 
           const payload = {
@@ -842,7 +842,7 @@ export async function completeReportDeliverySafe(
 
       const current = deliverySnap.data() as ReportDelivery;
       if (current.deliveryStatus === 'Delivered') {
-        throw new Error(`DUPLICATE_DELIVERY: Report "${safeReportId}" was already delivered on ${current.deliveryDate} at ${current.deliveryTime} by ${current.deliveredBy}.`);
+        throw new Error(`DUPLICATE_DELIVERY: Report "${safeReportId}" was already delivered on ${formatDisplayDate(current.deliveryDate)} at ${current.deliveryTime} by ${current.deliveredBy}.`);
       }
       if (current.deliveryStatus === 'Cancelled') {
         throw new Error(`CANCELLED_REPORT: Report "${safeReportId}" is marked as Cancelled and cannot be delivered.`);
@@ -1020,6 +1020,7 @@ export async function quickCreateAndDeliverBatchSafe(
     existingDocIdsByCategory?: Partial<Record<ReportCategory, string>>;
     deliveryTime: string;
     deliveredBy: string;
+    receivedBy?: string;
     deliveryMethod: ReportDelivery['deliveryMethod'];
     whatsappRecipient: string;
     whatsappConfirmationStatus: ReportDelivery['whatsappConfirmationStatus'];
@@ -1038,6 +1039,7 @@ export async function quickCreateAndDeliverBatchSafe(
   const safeDate = clampStr(params.date, 10);
   const safeTime = clampStr(params.deliveryTime, 20);
   const safeDeliveredBy = clampStr(params.deliveredBy, BLUEPRINT_LIMITS.NAME_MAX);
+  const safeReceivedBy = clampStr((params.receivedBy || '').trim(), BLUEPRINT_LIMITS.NAME_MAX);
   const safeNotes = clampStr(params.notes, BLUEPRINT_LIMITS.NOTES_MAX);
   const safeWhatsapp = clampStr(params.whatsappRecipient, BLUEPRINT_LIMITS.MOBILE_MAX);
 
@@ -1067,6 +1069,7 @@ export async function quickCreateAndDeliverBatchSafe(
             deliveryDate: safeDate,
             deliveryTime: safeTime,
             deliveredBy: safeDeliveredBy,
+            ...(safeReceivedBy ? { receivedBy: safeReceivedBy } : {}),
             deliveryMethod: params.deliveryMethod,
             whatsappRecipient: safeWhatsapp,
             whatsappConfirmationStatus: params.whatsappConfirmationStatus,
@@ -1079,6 +1082,7 @@ export async function quickCreateAndDeliverBatchSafe(
           if (entrySnap.exists()) {
             tx.update(entryRef, {
               deliveredBy: safeDeliveredBy,
+              ...(safeReceivedBy ? { receivedBy: safeReceivedBy } : {}),
               currentStatus: 'Delivered',
               remarks: safeNotes,
               updatedBy: actor.uid,
@@ -1094,7 +1098,7 @@ export async function quickCreateAndDeliverBatchSafe(
               patientMobile: current.patientMobile || '',
               reportCategory: cat,
               reportType: catLabel,
-              receivedBy: current.receivedBy || safeDeliveredBy,
+              receivedBy: safeReceivedBy || current.receivedBy || '',
               deliveredBy: safeDeliveredBy,
               currentStatus: 'Delivered',
               remarks: safeNotes,
@@ -1115,7 +1119,7 @@ export async function quickCreateAndDeliverBatchSafe(
             patientMobile: '',
             reportCategory: cat,
             reportType: catLabel,
-            receivedBy: safeDeliveredBy,
+            receivedBy: safeReceivedBy,
             deliveredBy: safeDeliveredBy,
             currentStatus: 'Delivered',
             remarks: safeNotes,
@@ -1136,7 +1140,7 @@ export async function quickCreateAndDeliverBatchSafe(
             patientMobile: '',
             reportCategory: cat,
             reportType: catLabel,
-            receivedBy: safeDeliveredBy,
+            receivedBy: safeReceivedBy,
             deliveredBy: safeDeliveredBy,
             deliveryMethod: params.deliveryMethod,
             whatsappRecipient: safeWhatsapp,
@@ -1450,7 +1454,7 @@ export async function saveReferralWithRpSync(
       });
       if (activeSameDayDup) {
         throw new Error(
-          `DUPLICATE_REFERRAL: An identical active referral (${activeSameDayDup.id}) already exists for this patient on ${data.date}.`
+          `DUPLICATE_REFERRAL: An identical active referral (${activeSameDayDup.id}) already exists for this patient on ${formatDisplayDate(data.date)}.`
         );
       }
     }
@@ -1662,6 +1666,96 @@ export async function updateRpStatusSynced(
       throw error;
     }
     handleFirestoreError(error, OperationType.UPDATE, `rp_records/${rp.rpId}`);
+  }
+}
+
+export async function saveSimpleRpRecord(
+  actor: ActorContext,
+  data: {
+    rpId?: string;
+    date?: string;
+    patientName: string;
+    pcDoctorName: string;
+    referralId?: string;
+  },
+  isEdit: boolean,
+  previous?: RpRecord | null
+): Promise<RpRecord> {
+  const rpId = sanitizeId(data.rpId || previous?.rpId || generateRecordId('RP'));
+  const dateStr = clampStr(data.date || previous?.date || getDhakaDateString(), 20);
+  const patientName = clampStr(data.patientName.trim(), BLUEPRINT_LIMITS.NAME_MAX);
+  const pcDoctorName = clampStr(data.pcDoctorName.trim(), BLUEPRINT_LIMITS.NAME_MAX);
+  const referralId = previous?.referralId || data.referralId || '';
+
+  try {
+    let saved!: RpRecord;
+    await runTransaction(db, async (tx) => {
+      const rpRef = doc(db, 'rp_records', rpId);
+      const rpSnap = isEdit ? await tx.get(rpRef) : null;
+      const refRef = referralId ? doc(db, 'referrals', referralId) : null;
+      const refSnap = refRef ? await tx.get(refRef) : null;
+
+      if (isEdit && rpSnap?.exists()) {
+        const current = rpSnap.data() as RpRecord;
+        const updates = {
+          patientName,
+          sourcePersonName: pcDoctorName,
+          updatedBy: actor.uid,
+          updatedAt: serverTimestamp(),
+        };
+        tx.update(rpRef, updates);
+        if (refRef && refSnap?.exists()) {
+          tx.update(refRef, {
+            patientName,
+            referrerName: pcDoctorName,
+            pcDoctorName,
+            updatedBy: actor.uid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        saved = { ...current, patientName, sourcePersonName: pcDoctorName };
+      } else {
+        const payload = {
+          rpId,
+          referralId,
+          date: dateStr,
+          patientId: '',
+          patientName,
+          patientMobile: '',
+          referralSourceType: 'PC Doctor' as const,
+          sourcePersonName: pcDoctorName,
+          diagnosticTests: '',
+          rpStatus: 'Submitted' as const,
+          submittedBy: actor.username,
+          verifiedBy: '',
+          notes: '',
+          isDeleted: false,
+          createdBy: actor.uid,
+          updatedBy: actor.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        tx.set(rpRef, payload);
+        saved = payload as unknown as RpRecord;
+      }
+    });
+
+    await recordAuditLog({
+      actorUid: actor.uid,
+      username: actor.username,
+      actionType: isEdit ? 'Edit' : 'Create',
+      moduleName: 'rp_records',
+      recordId: rpId,
+      previousValue: previous
+        ? { patientName: previous.patientName, sourcePersonName: previous.sourcePersonName }
+        : null,
+      newValue: { patientName, sourcePersonName: pcDoctorName },
+    });
+
+    return saved;
+  } catch (error) {
+    handleFirestoreError(error, isEdit ? OperationType.UPDATE : OperationType.CREATE, `rp_records/${rpId}`);
+    throw error;
   }
 }
 
@@ -2170,20 +2264,21 @@ export async function softArchiveReferralAndRpPair(
   previousRp?: RpRecord | null,
   allowVerifiedOverride = false
 ): Promise<void> {
-  const safeRefId = sanitizeId(referralId);
-  const safeRpId = sanitizeId(rpId || `RP-${safeRefId}`);
+  const hasRef = Boolean(referralId && referralId.trim());
+  const safeRefId = hasRef ? sanitizeId(referralId) : '';
+  const safeRpId = sanitizeId(rpId || (safeRefId ? `RP-${safeRefId}` : ''));
   try {
     await runTransaction(db, async (tx) => {
-      const refRef = doc(db, 'referrals', safeRefId);
+      const refRef = safeRefId ? doc(db, 'referrals', safeRefId) : null;
       const rpRef = doc(db, 'rp_records', safeRpId);
-      const refSnap = await tx.get(refRef);
+      const refSnap = refRef ? await tx.get(refRef) : null;
       const rpSnap = await tx.get(rpRef);
 
       if (rpSnap.exists() && rpSnap.data().rpStatus === 'Verified' && !allowVerifiedOverride) {
         throw new Error('RP_VERIFIED_LOCKED: Verified RP referrals can only be archived by Super Admin.');
       }
 
-      if (refSnap.exists()) {
+      if (refRef && refSnap?.exists()) {
         tx.update(refRef, {
           isDeleted: true,
           updatedBy: actor.uid,
@@ -2508,6 +2603,7 @@ export async function gatherFullHospitalBackup(actor: ActorContext): Promise<Rec
     'ultrasound_accounts',
     'ecg_accounts',
     'monthly_account_closures',
+    'daily_notices',
     'settings',
   ];
 
@@ -2521,7 +2617,7 @@ export async function gatherFullHospitalBackup(actor: ActorContext): Promise<Rec
   try {
     const colMap: Record<string, unknown[]> = {};
     for (const colName of collections) {
-      const snap = await getDocs(query(collection(db, colName), limit(1000)));
+      const snap = await getDocs(query(collection(db, colName)));
       colMap[colName] = snap.docs.map((d) => ({ _docId: d.id, ...d.data() }));
     }
     backupData.collections = colMap;
@@ -2539,5 +2635,111 @@ export async function gatherFullHospitalBackup(actor: ActorContext): Promise<Rec
     return backupData;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'backup_export');
+  }
+}
+
+const RESTORABLE_COLLECTIONS = new Set([
+  'roles',
+  'doctors',
+  'staff',
+  'marketing_persons',
+  'patients',
+  'appointments',
+  'referrals',
+  'rp_records',
+  'report_entries',
+  'report_deliveries',
+  'phone_calls',
+  'test_categories',
+  'tests',
+  'price_history',
+  'ot_records',
+  'ultrasound_accounts',
+  'ecg_accounts',
+  'monthly_account_closures',
+  'daily_notices',
+  'settings',
+]);
+
+/**
+ * Super Admin JSON backup restoration (safe upsert by _docId / known record ID).
+ */
+export async function restoreHospitalBackup(
+  actor: ActorContext,
+  collectionsData: Record<string, unknown[]>
+): Promise<{ collectionsRestored: number; recordsRestored: number }> {
+  let collectionsRestored = 0;
+  let recordsRestored = 0;
+
+  try {
+    for (const [colName, docs] of Object.entries(collectionsData)) {
+      if (!RESTORABLE_COLLECTIONS.has(colName) || !Array.isArray(docs) || docs.length === 0) {
+        continue;
+      }
+      collectionsRestored += 1;
+      for (const rawItem of docs) {
+        if (!rawItem || typeof rawItem !== 'object') continue;
+        const item = { ...(rawItem as Record<string, unknown>) };
+        const explicitId =
+          typeof item._docId === 'string' && item._docId.trim()
+            ? item._docId.trim()
+            : typeof item.docId === 'string' && item.docId.trim()
+            ? item.docId.trim()
+            : typeof item.id === 'string' && item.id.trim()
+            ? item.id.trim()
+            : typeof item.patientId === 'string' && item.patientId.trim()
+            ? item.patientId.trim()
+            : typeof item.doctorId === 'string' && item.doctorId.trim()
+            ? item.doctorId.trim()
+            : typeof item.staffId === 'string' && item.staffId.trim()
+            ? item.staffId.trim()
+            : typeof item.marketingId === 'string' && item.marketingId.trim()
+            ? item.marketingId.trim()
+            : typeof item.appointmentId === 'string' && item.appointmentId.trim()
+            ? item.appointmentId.trim()
+            : typeof item.referralId === 'string' && item.referralId.trim()
+            ? item.referralId.trim()
+            : typeof item.rpId === 'string' && item.rpId.trim()
+            ? item.rpId.trim()
+            : typeof item.reportId === 'string' && item.reportId.trim()
+            ? item.reportId.trim()
+            : typeof item.callId === 'string' && item.callId.trim()
+            ? item.callId.trim()
+            : typeof item.testId === 'string' && item.testId.trim()
+            ? item.testId.trim()
+            : typeof item.otRecordId === 'string' && item.otRecordId.trim()
+            ? item.otRecordId.trim()
+            : typeof item.entryId === 'string' && item.entryId.trim()
+            ? item.entryId.trim()
+            : typeof item.closureId === 'string' && item.closureId.trim()
+            ? item.closureId.trim()
+            : typeof item.noticeId === 'string' && item.noticeId.trim()
+            ? item.noticeId.trim()
+            : '';
+
+        if (!explicitId) continue;
+        delete item._docId;
+        await setDoc(doc(db, colName, explicitId), {
+          ...item,
+          updatedBy: actor.uid,
+          updatedAt: serverTimestamp(),
+        });
+        recordsRestored += 1;
+      }
+    }
+
+    await recordAuditLog({
+      actorUid: actor.uid,
+      username: actor.username,
+      actionType: 'Edit',
+      moduleName: 'backup_restore',
+      recordId: `RST-${getDhakaDateString()}`,
+      previousValue: null,
+      newValue: { collectionsRestored, recordsRestored },
+    });
+
+    return { collectionsRestored, recordsRestored };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'backup_restore');
   }
 }

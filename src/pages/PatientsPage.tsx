@@ -1,6 +1,7 @@
 import { FormEvent, useMemo, useState } from 'react';
 import { Plus, Search, Edit2, Eye, AlertCircle, FileSpreadsheet, Archive } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useConfirm } from '../context/ConfirmContext';
 import { useHospitalData } from '../context/HospitalDataContext';
 import { TRANSLATIONS } from '../i18n/translations';
 import { Gender, PageKey, Patient } from '../types/hospital';
@@ -15,6 +16,7 @@ interface PatientsPageProps {
 
 export function PatientsPage({ onToast, onNavigate }: PatientsPageProps) {
   const { lang, userAccount, demoMode, hasPermission, isSuperAdmin } = useAuth();
+  const confirm = useConfirm();
   const {
     patients,
     appointments,
@@ -165,6 +167,20 @@ export function PatientsPage({ onToast, onNavigate }: PatientsPageProps) {
   };
 
   const handleArchive = async (p: Patient) => {
+    const ok = await confirm({
+      title: lang === 'bn' ? 'রোগীর রেকর্ড আর্কাইভের সতর্কতা' : 'Confirm Archive Patient',
+      message:
+        lang === 'bn'
+          ? `আপনি কি রোগী "${p.name}" (${p.patientId})-এর রেকর্ড আর্কাইভ/মুছে ফেলতে চান?`
+          : `Are you sure you want to archive patient "${p.name}" (${p.patientId})?`,
+      confirmText: lang === 'bn' ? 'হ্যাঁ, আর্কাইভ করুন' : 'Yes, Archive',
+      cancelText: lang === 'bn' ? 'না, ফিরে যান' : 'No, Keep',
+      variant: 'danger',
+    });
+    if (!ok) {
+      setConfirmArchiveId(null);
+      return;
+    }
     try {
       if (demoMode) {
         setDemoStore((prev) => ({

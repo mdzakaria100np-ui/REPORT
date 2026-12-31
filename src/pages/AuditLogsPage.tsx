@@ -18,6 +18,7 @@ import { TRANSLATIONS } from '../i18n/translations';
 import { AuditActionType, AuditLog } from '../types/hospital';
 import { exportToExcel } from '../utils/exportUtils';
 import { formatDisplayDate, formatDisplayTime12h, getDhakaDateString } from '../utils/timezone';
+import { DateInput } from '../components/DateInput';
 
 const ACTION_TYPES: ('ALL' | AuditActionType)[] = [
   'ALL',
@@ -452,8 +453,7 @@ export function AuditLogsPage() {
           )}
 
           <div className="flex items-center gap-1.5">
-            <input
-              type="date"
+            <DateInput
               value={startDate}
               onChange={(e) => {
                 setStartDate(e.target.value);
@@ -462,8 +462,7 @@ export function AuditLogsPage() {
               className="w-full px-2 py-2 text-xs border border-slate-300 rounded-lg"
               aria-label={t.common.startDate}
             />
-            <input
-              type="date"
+            <DateInput
               value={endDate}
               onChange={(e) => {
                 setEndDate(e.target.value);

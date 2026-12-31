@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useConfirm } from '../context/ConfirmContext';
 import { useHospitalData } from '../context/HospitalDataContext';
 import { TRANSLATIONS } from '../i18n/translations';
 import { DailyModalityAccount, MonthlyAccountClosure } from '../types/hospital';
@@ -37,6 +38,7 @@ import {
 } from '../utils/timezone';
 import { exportAccountStatementExcel } from '../utils/exportUtils';
 import { PrintReportLayout } from './PrintReportLayout';
+import { DateInput } from './DateInput';
 
 interface ModalityMonthlyAccountProps {
   accountType: 'ultrasound' | 'ecg';
@@ -45,6 +47,7 @@ interface ModalityMonthlyAccountProps {
 
 export function ModalityMonthlyAccount({ accountType, onToast }: ModalityMonthlyAccountProps) {
   const { lang, userAccount, demoMode, isSuperAdmin, settings } = useAuth();
+  const confirm = useConfirm();
   const { ultrasoundAccounts, ecgAccounts, monthlyClosures, tests, refreshAll, setDemoStore } =
     useHospitalData();
   const t = TRANSLATIONS[lang];
@@ -329,6 +332,19 @@ export function ModalityMonthlyAccount({ accountType, onToast }: ModalityMonthly
       );
       return;
     }
+    const ok = await confirm({
+      title: lang === 'bn' ? 'হিসাব এন্ট্রি আর্কাইভের সতর্কতা' : 'Confirm Archive Entry',
+      message:
+        lang === 'bn'
+          ? `আপনি কি ${formatDisplayDate(item.date)} তারিখের এই এন্ট্রিটি (${item.entryId}) আর্কাইভ/মুছে ফেলতে চান?`
+          : `Are you sure you want to archive entry ${item.entryId} dated ${formatDisplayDate(item.date)}?`,
+      confirmText: lang === 'bn' ? 'হ্যাঁ, আর্কাইভ করুন' : 'Yes, Archive',
+      cancelText: lang === 'bn' ? 'না, ফিরে যান' : 'No, Keep',
+      variant: 'danger',
+    });
+    if (!ok) {
+      return;
+    }
     try {
       if (demoMode) {
         setDemoStore((prev) => ({
@@ -491,7 +507,7 @@ export function ModalityMonthlyAccount({ accountType, onToast }: ModalityMonthly
   const handleDirectPdfExport = () => {
     if (!printPreview) {
       setPrintPreview(true);
-      window.setTimeout(() => window.print(), 140);
+      window.requestAnimationFrame(() => window.print());
     } else {
       window.print();
     }
@@ -731,8 +747,7 @@ export function ModalityMonthlyAccount({ accountType, onToast }: ModalityMonthly
                 {lang === 'bn' ? 'নির্দিষ্ট তারিখ ফিল্টার' : 'Date Filter'}
               </label>
               <div className="flex items-center gap-1.5">
-                <input
-                  type="date"
+                <DateInput
                   value={dateFilter}
                   onChange={(e) => setDateFilter(e.target.value)}
                   className="px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
@@ -942,8 +957,7 @@ export function ModalityMonthlyAccount({ accountType, onToast }: ModalityMonthly
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">{t.common.date} *</label>
-              <input
-                type="date"
+              <DateInput
                 value={form.date}
                 onChange={(e) => setForm({ ...form, date: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"

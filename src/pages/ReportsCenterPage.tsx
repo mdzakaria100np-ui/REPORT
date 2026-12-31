@@ -6,6 +6,7 @@ import { TRANSLATIONS } from '../i18n/translations';
 import { formatBDT, formatDisplayDate, formatDisplayTime12h, getClosureDocId, getDhakaDateString, getDhakaYearMonth, getMonthName, roundMoney } from '../utils/timezone';
 import { exportToExcel } from '../utils/exportUtils';
 import { PrintReportLayout } from '../components/PrintReportLayout';
+import { DateInput } from '../components/DateInput';
 import {
   computeMarketingPerformance,
   computePcDoctorPerformance,
@@ -468,8 +469,7 @@ export function ReportsCenterPage() {
 
           <div>
             <label className="block text-[11.5px] text-slate-500 mb-1">{t.common.startDate}</label>
-            <input
-              type="date"
+            <DateInput
               value={startDate}
               onChange={(e) => {
                 setStartDate(e.target.value);
@@ -481,8 +481,7 @@ export function ReportsCenterPage() {
 
           <div>
             <label className="block text-[11.5px] text-slate-500 mb-1">{t.common.endDate}</label>
-            <input
-              type="date"
+            <DateInput
               value={endDate}
               onChange={(e) => {
                 setEndDate(e.target.value);

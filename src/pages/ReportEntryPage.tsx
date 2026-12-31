@@ -14,7 +14,10 @@ import {
   Send,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useConfirm } from '../context/ConfirmContext';
 import { useHospitalData } from '../context/HospitalDataContext';
+import { DateInput } from '../components/DateInput';
+import { formatMonthLabel, MonthInput } from '../components/MonthInput';
 import { TRANSLATIONS } from '../i18n/translations';
 import {
   getReportCategoryLabel,
@@ -63,6 +66,7 @@ interface ReportEntryPageProps {
 
 export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
   const { lang, userAccount, demoMode, settings, hasPermission, isSuperAdmin } = useAuth();
+  const confirm = useConfirm();
   const {
     reportEntries,
     staff,
@@ -267,6 +271,19 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
     }
 
     if (editing) {
+      if (editStatus === 'Cancelled' && editing.currentStatus !== 'Cancelled') {
+        const ok = await confirm({
+          title: lang === 'bn' ? 'রিপোর্ট বাতিলের সতর্কতা' : 'Confirm Cancel Report',
+          message:
+            lang === 'bn'
+              ? `আপনি কি রিপোর্ট আইডি "${editing.reportId}" বাতিল (Cancelled) করতে চান?`
+              : `Are you sure you want to mark report "${editing.reportId}" as Cancelled?`,
+          confirmText: lang === 'bn' ? 'হ্যাঁ, বাতিল করুন' : 'Yes, Cancel',
+          cancelText: lang === 'bn' ? 'না, ফিরে যান' : 'No, Keep',
+          variant: 'danger',
+        });
+        if (!ok) return;
+      }
       setSaving(true);
       try {
         const docKey = getReportDocKey(editing);
@@ -461,6 +478,19 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
   };
 
   const handleArchive = async (item: ReportEntry) => {
+    const ok = await confirm({
+      title: lang === 'bn' ? 'সতর্কতা! রিপোর্ট এন্ট্রি আর্কাইভ করবেন?' : 'Warning! Archive Report Entry?',
+      message:
+        lang === 'bn'
+          ? `রিপোর্ট আইডি "${item.reportId}" (${getReportCategoryLabel(item.reportCategory, lang)}, তারিখ: ${formatDisplayDate(item.date)}) আর্কাইভ করতে চান?`
+          : `Are you sure you want to archive report "${item.reportId}" (${getReportCategoryLabel(item.reportCategory, lang)})?`,
+      confirmText: lang === 'bn' ? 'হ্যাঁ, আর্কাইভ করুন' : 'Yes, Archive',
+      cancelText: lang === 'bn' ? 'না, ফিরে যান' : 'No, Keep',
+    });
+    if (!ok) {
+      setConfirmArchiveKey(null);
+      return;
+    }
     const docKey = getReportDocKey(item);
     try {
       if (demoMode) {
@@ -531,7 +561,7 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
     periodMode === 'daily'
       ? `${t.common.date}: ${formatDisplayDate(dateFilter)}`
       : periodMode === 'monthly'
-      ? `${t.common.month}: ${monthFilter}`
+      ? `${t.common.month}: ${formatMonthLabel(monthFilter, lang)}`
       : lang === 'bn'
       ? 'সকল সময়কাল'
       : 'All Dates';
@@ -625,22 +655,16 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
             {periodMode === 'daily' && (
               <div className="relative">
                 <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="date"
+                <DateInput
                   value={dateFilter}
                   onChange={(e) => setDateFilter(e.target.value)}
-                  className="pl-8 pr-2.5 py-1.5 text-xs border border-slate-300 rounded-lg tabular-nums bg-white"
+                  className="min-w-[126px] pl-8 pr-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
                 />
               </div>
             )}
 
             {periodMode === 'monthly' && (
-              <input
-                type="month"
-                value={monthFilter}
-                onChange={(e) => setMonthFilter(e.target.value)}
-                className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg tabular-nums bg-white"
-              />
+              <MonthInput value={monthFilter} onChange={setMonthFilter} />
             )}
           </div>
 
@@ -745,12 +769,11 @@ export function ReportEntryPage({ onToast, onNavigate }: ReportEntryPageProps) {
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 {lang === 'bn' ? 'তারিখ *' : 'Date *'}
               </label>
-              <input
-                type="date"
+              <DateInput
                 value={dateValue}
                 onChange={(e) => setDateValue(e.target.value)}
                 disabled={Boolean(editing) && !isSuperAdmin}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums disabled:bg-slate-100"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
                 required
               />
             </div>

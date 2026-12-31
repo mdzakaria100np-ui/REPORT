@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { HospitalDataProvider } from './context/HospitalDataContext';
@@ -6,28 +6,83 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoginPage } from './components/LoginPage';
 import { AppShell } from './components/AppShell';
 import { ToastContainer, ToastMessage } from './components/Toast';
-import { ModalityMonthlyAccount } from './components/ModalityMonthlyAccount';
-import { DashboardPage } from './pages/DashboardPage';
-import { DoctorsPage } from './pages/DoctorsPage';
-import { StaffPage } from './pages/StaffPage';
-import { MarketingPage } from './pages/MarketingPage';
-import { PatientsPage } from './pages/PatientsPage';
-import { AppointmentsPage } from './pages/AppointmentsPage';
-import { ReportEntryPage } from './pages/ReportEntryPage';
-import { ReportDeliveryPage } from './pages/ReportDeliveryPage';
-import { PhoneCallsPage } from './pages/PhoneCallsPage';
-import { ReferralsPage } from './pages/ReferralsPage';
-import { RpRegisterPage } from './pages/RpRegisterPage';
-import { TestPricesPage } from './pages/TestPricesPage';
-import { OtManagementPage } from './pages/OtManagementPage';
-import { ReportsCenterPage } from './pages/ReportsCenterPage';
-import { UsersPage } from './pages/UsersPage';
-import { PermissionsPage } from './pages/PermissionsPage';
-import { AuditLogsPage } from './pages/AuditLogsPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { ImportantLinksPage } from './pages/ImportantLinksPage';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { ConfirmProvider } from './context/ConfirmContext';
 import { PageKey } from './types/hospital';
 import { TRANSLATIONS } from './i18n/translations';
+
+const ModalityMonthlyAccount = lazy(() =>
+  import('./components/ModalityMonthlyAccount').then((m) => ({ default: m.ModalityMonthlyAccount }))
+);
+const DashboardPage = lazy(() =>
+  import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage }))
+);
+const DoctorsPage = lazy(() =>
+  import('./pages/DoctorsPage').then((m) => ({ default: m.DoctorsPage }))
+);
+const StaffPage = lazy(() =>
+  import('./pages/StaffPage').then((m) => ({ default: m.StaffPage }))
+);
+const MarketingPage = lazy(() =>
+  import('./pages/MarketingPage').then((m) => ({ default: m.MarketingPage }))
+);
+const PatientsPage = lazy(() =>
+  import('./pages/PatientsPage').then((m) => ({ default: m.PatientsPage }))
+);
+const AppointmentsPage = lazy(() =>
+  import('./pages/AppointmentsPage').then((m) => ({ default: m.AppointmentsPage }))
+);
+const SerialSummaryPage = lazy(() =>
+  import('./pages/SerialSummaryPage').then((m) => ({ default: m.SerialSummaryPage }))
+);
+const ReportEntryPage = lazy(() =>
+  import('./pages/ReportEntryPage').then((m) => ({ default: m.ReportEntryPage }))
+);
+const ReportDeliveryPage = lazy(() =>
+  import('./pages/ReportDeliveryPage').then((m) => ({ default: m.ReportDeliveryPage }))
+);
+const PhoneCallsPage = lazy(() =>
+  import('./pages/PhoneCallsPage').then((m) => ({ default: m.PhoneCallsPage }))
+);
+const ReferralsPage = lazy(() =>
+  import('./pages/ReferralsPage').then((m) => ({ default: m.ReferralsPage }))
+);
+const RpRegisterPage = lazy(() =>
+  import('./pages/RpRegisterPage').then((m) => ({ default: m.RpRegisterPage }))
+);
+const TestPricesPage = lazy(() =>
+  import('./pages/TestPricesPage').then((m) => ({ default: m.TestPricesPage }))
+);
+const OtManagementPage = lazy(() =>
+  import('./pages/OtManagementPage').then((m) => ({ default: m.OtManagementPage }))
+);
+const ReportsCenterPage = lazy(() =>
+  import('./pages/ReportsCenterPage').then((m) => ({ default: m.ReportsCenterPage }))
+);
+const UsersPage = lazy(() =>
+  import('./pages/UsersPage').then((m) => ({ default: m.UsersPage }))
+);
+const PermissionsPage = lazy(() =>
+  import('./pages/PermissionsPage').then((m) => ({ default: m.PermissionsPage }))
+);
+const AuditLogsPage = lazy(() =>
+  import('./pages/AuditLogsPage').then((m) => ({ default: m.AuditLogsPage }))
+);
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const ImportantLinksPage = lazy(() =>
+  import('./pages/ImportantLinksPage').then((m) => ({ default: m.ImportantLinksPage }))
+);
+const FmHotelPage = lazy(() =>
+  import('./pages/FmHotelPage').then((m) => ({ default: m.FmHotelPage }))
+);
+const FmRestaurantPage = lazy(() =>
+  import('./pages/FmRestaurantPage').then((m) => ({ default: m.FmRestaurantPage }))
+);
+const FmConventionPage = lazy(() =>
+  import('./pages/FmConventionPage').then((m) => ({ default: m.FmConventionPage }))
+);
 
 function AppContent() {
   const { authReady, userAccount, hasPermission, lang } = useAuth();
@@ -49,7 +104,15 @@ function AppContent() {
   }, []);
 
   useEffect(() => {
-    if (userAccount && activePage !== 'important_links' && !hasPermission(activePage)) {
+    if (
+      userAccount &&
+      activePage !== 'important_links' &&
+      activePage !== 'serial_summary' &&
+      activePage !== 'fm_hotel' &&
+      activePage !== 'fm_restaurant' &&
+      activePage !== 'fm_convention' &&
+      !hasPermission(activePage)
+    ) {
       setActivePage('dashboard');
     }
   }, [userAccount, activePage, hasPermission]);
@@ -70,12 +133,20 @@ function AppContent() {
       <>
         <LoginPage />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+        <OfflineIndicator />
       </>
     );
   }
 
   const renderPage = () => {
-    if (activePage !== 'important_links' && !hasPermission(activePage)) {
+    if (
+      activePage !== 'important_links' &&
+      activePage !== 'serial_summary' &&
+      activePage !== 'fm_hotel' &&
+      activePage !== 'fm_restaurant' &&
+      activePage !== 'fm_convention' &&
+      !hasPermission(activePage)
+    ) {
       return (
         <div className="bg-white border border-slate-200 rounded-xl p-8 text-center">
           <ShieldAlert className="w-8 h-8 text-[#F26722] mx-auto mb-2" />
@@ -104,6 +175,8 @@ function AppContent() {
         return <PatientsPage onToast={pushToast} onNavigate={setActivePage} />;
       case 'appointments':
         return <AppointmentsPage onToast={pushToast} />;
+      case 'serial_summary':
+        return <SerialSummaryPage />;
       case 'report_entry':
         return <ReportEntryPage onToast={pushToast} onNavigate={setActivePage} />;
       case 'report_delivery':
@@ -134,6 +207,12 @@ function AppContent() {
         return <SettingsPage onToast={pushToast} />;
       case 'important_links':
         return <ImportantLinksPage onToast={pushToast} />;
+      case 'fm_hotel':
+        return <FmHotelPage onToast={pushToast} />;
+      case 'fm_restaurant':
+        return <FmRestaurantPage onToast={pushToast} />;
+      case 'fm_convention':
+        return <FmConventionPage onToast={pushToast} />;
       default:
         return <DashboardPage onNavigate={setActivePage} onToast={pushToast} />;
     }
@@ -142,9 +221,19 @@ function AppContent() {
   return (
     <>
       <AppShell activePage={activePage} onNavigate={setActivePage}>
-        {renderPage()}
+        <Suspense
+          fallback={
+            <div className="bg-white border border-orange-100 rounded-2xl p-10 flex items-center justify-center gap-3 text-sm font-semibold text-[#7A2B06]">
+              <div className="w-5 h-5 border-2 border-[#F26722] border-t-transparent rounded-full animate-spin" />
+              <span>{t.common.loading}</span>
+            </div>
+          }
+        >
+          {renderPage()}
+        </Suspense>
       </AppShell>
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      <OfflineIndicator />
     </>
   );
 }
@@ -153,9 +242,11 @@ export default function App() {
   return (
     <ErrorBoundary>
       <AuthProvider>
-        <HospitalDataProvider>
-          <AppContent />
-        </HospitalDataProvider>
+        <ConfirmProvider>
+          <HospitalDataProvider>
+            <AppContent />
+          </HospitalDataProvider>
+        </ConfirmProvider>
       </AuthProvider>
     </ErrorBoundary>
   );

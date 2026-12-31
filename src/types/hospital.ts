@@ -24,7 +24,7 @@ export type ModuleKey =
   | 'audit_logs'
   | 'settings';
 
-export type PageKey = ModuleKey | 'important_links';
+export type PageKey = ModuleKey | 'important_links' | 'serial_summary' | 'fm_hotel' | 'fm_restaurant' | 'fm_convention';
 
 export type ModulePermissionsMap = Record<ModuleKey, boolean>;
 

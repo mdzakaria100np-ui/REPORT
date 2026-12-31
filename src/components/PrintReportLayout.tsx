@@ -36,14 +36,14 @@ export function PrintReportLayout({
   const nowTime = getDhakaDisplayTime();
 
   return (
-    <div className="print-sheet bg-white border border-orange-200/80 rounded-2xl overflow-hidden shadow-xs p-6 print:p-0 print:border-none print:rounded-none">
+    <div className="print-sheet bg-white border border-orange-200/80 rounded-2xl overflow-hidden shadow-xs p-6 print:p-0 print:border-none print:rounded-none print:shadow-none print:overflow-visible">
       <div className="no-print h-1.5 -mx-6 -mt-6 mb-5 spectrum-bar" />
       {/* A4 Institutional Header */}
-      <div className="flex items-start justify-between border-b-2 border-[#F26722] pb-4 mb-5 gap-4 print:border-slate-900">
-        <div className="flex items-center gap-3.5">
-          <HospitalLogo size="md" />
+      <div className="flex items-start justify-between border-b-2 border-[#F26722] pb-3.5 mb-4 gap-4 print:border-slate-900">
+        <div className="flex items-center gap-3">
+          <HospitalLogo size="md" className="print:shadow-none print:border print:border-slate-700" />
           <div>
-            <h1 className="text-lg font-bold text-[#5C1F05] print:text-slate-900 leading-tight">
+            <h1 className="text-lg font-bold text-[#5C1F05] print:text-black leading-tight">
               {hospitalName || t.hospitalName}
             </h1>
             <p className="text-xs text-slate-600 mt-0.5">

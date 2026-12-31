@@ -14,6 +14,7 @@ import {
   Stethoscope,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useConfirm } from '../context/ConfirmContext';
 import { useHospitalData } from '../context/HospitalDataContext';
 import { TRANSLATIONS } from '../i18n/translations';
 import { getReferralSourceLabel, HOSPITAL_DEPARTMENTS, Referral, ReferralSource, RpStatus } from '../types/hospital';
@@ -21,6 +22,8 @@ import { savePatient, saveReferralWithRpSync, softArchiveReferralAndRpPair, upda
 import { formatDisplayDate, generateRecordId, getDhakaDateString, isValidBdPhone } from '../utils/timezone';
 import { exportToExcel } from '../utils/exportUtils';
 import { PrintReportLayout } from '../components/PrintReportLayout';
+import { DateInput } from '../components/DateInput';
+import { formatMonthLabel, MonthInput } from '../components/MonthInput';
 import { PcDoctorAutocomplete } from '../components/PcDoctorAutocomplete';
 import {
   computeMarketingPerformance,
@@ -40,6 +43,7 @@ type ReferralTab = 'register' | 'pc_doctors' | 'monthly_summary';
 
 export function ReferralsPage({ onToast }: ReferralsPageProps) {
   const { lang, userAccount, demoMode, isSuperAdmin, settings } = useAuth();
+  const confirm = useConfirm();
   const {
     referrals,
     rpRecords,
@@ -610,6 +614,19 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
   };
 
   const handleArchive = async (item: Referral) => {
+    const ok = await confirm({
+      title: lang === 'bn' ? 'সতর্কতা! রেফারেল বাতিল/আর্কাইভ করবেন?' : 'Warning! Archive Referral?',
+      message:
+        lang === 'bn'
+          ? `রেফারেল "${item.referralId}" (রোগী: ${item.patientName}, তারিখ: ${formatDisplayDate(item.date)}) এবং এর সাথে যুক্ত RP রেকর্ড আর্কাইভ করতে চান?`
+          : `Are you sure you want to archive referral "${item.referralId}" for ${item.patientName} (${formatDisplayDate(item.date)})?`,
+      confirmText: lang === 'bn' ? 'হ্যাঁ, আর্কাইভ করুন' : 'Yes, Archive',
+      cancelText: lang === 'bn' ? 'না, ফিরে যান' : 'No, Keep',
+    });
+    if (!ok) {
+      setConfirmArchiveId(null);
+      return;
+    }
     try {
       const rpId = `RP-${item.referralId}`;
       if (demoMode) {
@@ -676,7 +693,7 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
     periodMode === 'DAY'
       ? `${t.common.date}: ${formatDisplayDate(dayFilter)}`
       : periodMode === 'MONTH'
-      ? `${t.common.month}: ${monthFilter}`
+      ? `${t.common.month}: ${formatMonthLabel(monthFilter, lang)}`
       : t.common.all;
 
   const handleExportCurrentTab = () => {
@@ -855,23 +872,17 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
           {periodMode === 'MONTH' && (
             <div>
               <label className="block text-[11.5px] text-slate-500 mb-1">{t.common.month}</label>
-              <input
-                type="month"
-                value={monthFilter}
-                onChange={(e) => setMonthFilter(e.target.value)}
-                className="px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums bg-white"
-              />
+              <MonthInput value={monthFilter} onChange={setMonthFilter} />
             </div>
           )}
 
           {periodMode === 'DAY' && (
             <div>
               <label className="block text-[11.5px] text-slate-500 mb-1">{t.common.date}</label>
-              <input
-                type="date"
+              <DateInput
                 value={dayFilter}
                 onChange={(e) => setDayFilter(e.target.value)}
-                className="px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums bg-white"
+                className="min-w-[132px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               />
             </div>
           )}
@@ -1061,12 +1072,11 @@ export function ReferralsPage({ onToast }: ReferralsPageProps) {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">{t.common.date} *</label>
-              <input
-                type="date"
+              <DateInput
                 value={form.date}
                 onChange={(e) => setForm({ ...form, date: e.target.value })}
                 disabled={Boolean(editing) && !isSuperAdmin}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums disabled:bg-slate-100"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white disabled:bg-slate-100"
                 required
               />
             </div>

@@ -23,8 +23,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useConfirm } from '../context/ConfirmContext';
 import { useHospitalData } from '../context/HospitalDataContext';
 import { PcDoctorAutocomplete } from '../components/PcDoctorAutocomplete';
+import { DateInput } from '../components/DateInput';
 import { TRANSLATIONS } from '../i18n/translations';
 import {
   Appointment,
@@ -86,6 +88,7 @@ type SerialTypeFilterOption = 'ALL' | SerialType;
 
 export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
   const { lang, userAccount, demoMode, settings, isSuperAdmin } = useAuth();
+  const confirm = useConfirm();
   const {
     doctors,
     staff,
@@ -111,8 +114,8 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
   const [showForm, setShowForm] = useState(false);
   const [editingApt, setEditingApt] = useState<Appointment | null>(null);
   const [confirmArchiveDocId, setConfirmArchiveDocId] = useState<string | null>(null);
-  const [confirmCancelDocId, setConfirmCancelDocId] = useState<string | null>(null);
   const [printPreview, setPrintPreview] = useState(false);
+  const [slipApt, setSlipApt] = useState<Appointment | null>(null);
   const [saving, setSaving] = useState(false);
 
   const [patientSearch, setPatientSearch] = useState('');
@@ -738,13 +741,22 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
   const openA4Print = (mode: SerialTypeFilterOption) => {
     setShowForm(false);
     setEditingApt(null);
+    setSlipApt(null);
     setPrintListMode(mode);
     setPrintPreview(true);
+    requestAnimationFrame(() => requestAnimationFrame(() => window.print()));
+  };
+
+  const openSerialSlipPrint = (apt: Appointment) => {
+    setShowForm(false);
+    setEditingApt(null);
+    setPrintPreview(false);
+    setSlipApt(apt);
+    requestAnimationFrame(() => requestAnimationFrame(() => window.print()));
   };
 
   const openEditAppointment = (apt: Appointment) => {
     setShowForm(false);
-    setConfirmCancelDocId(null);
     setEditingApt(apt);
     const hasStaffMatch = Boolean(apt.staffId && staff.some((s) => s.staffId === apt.staffId));
     const useCustomStaff = !hasStaffMatch && Boolean(apt.staffName && apt.staffName.trim());
@@ -778,16 +790,11 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
       return;
     }
 
-    if (
-      !editForm.date ||
-      !editForm.doctorId ||
-      editForm.patientName.trim().length < 2 ||
-      !editForm.patientMobile.trim()
-    ) {
+    if (!editForm.date || !editForm.doctorId || editForm.patientName.trim().length < 2) {
       onToast('error', t.common.requiredField);
       return;
     }
-    if (!isValidBdPhone(editForm.patientMobile)) {
+    if (editForm.patientMobile.trim() && !isValidBdPhone(editForm.patientMobile)) {
       onToast('error', t.common.invalidPhone);
       return;
     }
@@ -889,7 +896,7 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!form.doctorId || form.patientName.trim().length < 2 || !form.patientMobile.trim()) {
+    if (!form.doctorId || form.patientName.trim().length < 2) {
       onToast(
         'error',
         form.patientName.trim().length < 2 && form.patientName.trim().length > 0
@@ -900,7 +907,7 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
       );
       return;
     }
-    if (!isValidBdPhone(form.patientMobile)) {
+    if (form.patientMobile.trim() && !isValidBdPhone(form.patientMobile)) {
       onToast('error', t.common.invalidPhone);
       return;
     }
@@ -922,12 +929,15 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
     try {
       let patientId = selectedExistingPatientId;
       if (!patientId) {
-        // Check exact mobile + name match to prevent accidental duplicate patient
-        const existingByMobile = patients.find(
-          (p) =>
-            p.mobile.trim() === form.patientMobile.trim() &&
-            p.name.trim().toLowerCase() === form.patientName.trim().toLowerCase()
-        );
+        // Check exact mobile + name match only when mobile is provided
+        const cleanMobile = form.patientMobile.trim();
+        const existingByMobile = cleanMobile
+          ? patients.find(
+              (p) =>
+                p.mobile.trim() === cleanMobile &&
+                p.name.trim().toLowerCase() === form.patientName.trim().toLowerCase()
+            )
+          : undefined;
         if (existingByMobile) {
           patientId = existingByMobile.patientId;
         } else {
@@ -1083,6 +1093,20 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
   };
 
   const handleArchive = async (apt: Appointment) => {
+    const ok = await confirm({
+      title: lang === 'bn' ? 'সিরিয়াল আর্কাইভ করার সতর্কতা' : 'Confirm Archive Serial',
+      message:
+        lang === 'bn'
+          ? `আপনি কি "${apt.patientName}"-এর সিরিয়ালটি (#${apt.serialNumber}) আর্কাইভ/মুছে ফেলতে চান?`
+          : `Are you sure you want to archive serial #${apt.serialNumber} for "${apt.patientName}"?`,
+      confirmText: lang === 'bn' ? 'হ্যাঁ, আর্কাইভ করুন' : 'Yes, Archive',
+      cancelText: lang === 'bn' ? 'না, ফিরে যান' : 'No, Keep',
+      variant: 'danger',
+    });
+    if (!ok) {
+      setConfirmArchiveDocId(null);
+      return;
+    }
     const docId = getAppointmentDocId(apt);
     try {
       if (demoMode) {
@@ -1134,6 +1158,106 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
     );
   };
 
+  if (slipApt) {
+    const isReport = normalizeSerialType(slipApt.serialType) === 'ReportShow';
+    const serialBadge = formatSerialCode(slipApt.serialNumber, slipApt.serialType);
+    const hospitalTitle =
+      lang === 'bn'
+        ? settings?.hospitalNameBn || 'এলবি হাসপাতাল ও ডায়াগনস্টিক সেন্টার'
+        : settings?.hospitalNameEn || 'LB Hospital & Diagnostic Center';
+    const hospitalAddr =
+      lang === 'bn'
+        ? settings?.addressBn || 'FM টাওয়ার। নওয়াপাড়া। অভয়নগর। যশোর।'
+        : settings?.addressEn || 'FM Tower, Noapara, Abhaynagar, Jessore';
+    const hospitalPhone = settings?.phone || '01711-488344';
+
+    return (
+      <div className="space-y-4">
+        <div className="no-print bg-white border border-orange-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-sm font-bold text-[#5C1F05]">
+            {lang === 'bn' ? 'রোগীর সিরিয়াল স্লিপ / টোকেন প্রিন্ট' : 'Patient Serial Slip / Token'}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSlipApt(null)}
+              className="px-3 py-2 rounded-lg text-xs font-semibold border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              {lang === 'bn' ? 'তালিকায় ফিরুন' : 'Back to List'}
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-[#F26722] hover:bg-[#C9480B] text-white cursor-pointer"
+            >
+              <Printer className="w-4 h-4" />
+              {lang === 'bn' ? 'স্লিপ প্রিন্ট করুন' : 'Print Slip'}
+            </button>
+          </div>
+        </div>
+
+        <div className="mx-auto max-w-[340px] bg-white border-2 border-slate-900 rounded-lg p-5 text-slate-900 print:max-w-[320px] print:border-slate-900 print:rounded-none">
+          <div className="text-center border-b-2 border-dashed border-slate-400 pb-3 mb-3">
+            <h1 className="text-base font-extrabold leading-snug">{hospitalTitle}</h1>
+            <p className="text-[11px] text-slate-700 mt-0.5">{hospitalAddr}</p>
+            <p className="text-xs font-bold mt-0.5 tabular-nums">
+              {lang === 'bn' ? 'সিরিয়াল/তথ্য:' : 'Hotline:'} {hospitalPhone}
+            </p>
+          </div>
+
+          <div className="text-center my-3 py-2.5 border border-slate-900 rounded-md">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
+              {isReport
+                ? lang === 'bn'
+                  ? 'রিপোর্ট দেখানো সিরিয়াল'
+                  : 'REPORT SHOW SERIAL'
+                : lang === 'bn'
+                ? 'রোগী দেখানোর সিরিয়াল'
+                : 'PATIENT SERIAL TOKEN'}
+            </p>
+            <p className="text-4xl font-black tabular-nums leading-none mt-1.5">{serialBadge}</p>
+          </div>
+
+          <div className="space-y-1.5 text-xs">
+            <div className="flex justify-between gap-2 border-b border-dotted border-slate-300 pb-1">
+              <span className="text-slate-600">{lang === 'bn' ? 'তারিখ:' : 'Date:'}</span>
+              <span className="font-bold tabular-nums">{formatDisplayDate(slipApt.date)}</span>
+            </div>
+            <div className="flex justify-between gap-2 border-b border-dotted border-slate-300 pb-1">
+              <span className="text-slate-600 shrink-0">{lang === 'bn' ? 'ডাক্তার:' : 'Doctor:'}</span>
+              <span className="font-bold text-right">{slipApt.doctorName}</span>
+            </div>
+            <div className="flex justify-between gap-2 border-b border-dotted border-slate-300 pb-1">
+              <span className="text-slate-600 shrink-0">{lang === 'bn' ? 'রোগীর নাম:' : 'Patient:'}</span>
+              <span className="font-bold text-right">{slipApt.patientName}</span>
+            </div>
+            {slipApt.patientMobile && (
+              <div className="flex justify-between gap-2 border-b border-dotted border-slate-300 pb-1">
+                <span className="text-slate-600">{lang === 'bn' ? 'মোবাইল:' : 'Mobile:'}</span>
+                <span className="font-semibold tabular-nums">{slipApt.patientMobile}</span>
+              </div>
+            )}
+            <div className="flex justify-between gap-2 border-b border-dotted border-slate-300 pb-1">
+              <span className="text-slate-600">{lang === 'bn' ? 'ধরন:' : 'Type:'}</span>
+              <span className="font-semibold">{getSerialTypeLabel(slipApt.serialType, lang)}</span>
+            </div>
+            {slipApt.appointmentFee > 0 && (
+              <div className="flex justify-between gap-2 border-b border-dotted border-slate-300 pb-1">
+                <span className="text-slate-600">{lang === 'bn' ? 'ভিজিট ফি:' : 'Fee:'}</span>
+                <span className="font-bold tabular-nums">{formatBDT(slipApt.appointmentFee)}</span>
+              </div>
+            )}
+          </div>
+
+          <div className="mt-4 pt-2 border-t border-dashed border-slate-400 text-center text-[10px] text-slate-600">
+            <p>{lang === 'bn' ? 'ধন্যবাদ। সিরিয়াল অনুযায়ী অপেক্ষা করুন।' : 'Thank you. Please wait for your serial.'}</p>
+            <p className="mt-0.5">{lang === 'bn' ? `প্রিন্ট: ${userAccount?.fullName || ''}` : `By: ${userAccount?.fullName || ''}`}</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
       {/* Top Toolbar: Exact Order -> 1. Date, 2. Department, 3. Doctor, 4. Weekday, 5. Fee */}
@@ -1157,11 +1281,10 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
             </div>
             <div className="relative">
               <Calendar className="w-3.5 h-3.5 text-[#F26722] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="date"
+              <DateInput
                 value={dateFilter}
                 onChange={(e) => setDateFilter(e.target.value)}
-                className="w-full pl-8 pr-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-[#F26722]/30 focus:border-[#F26722]"
+                className="w-full pl-8 pr-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               />
             </div>
           </div>
@@ -1905,11 +2028,10 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <input
-                  type="date"
+                <DateInput
                   value={dateFilter}
                   onChange={(e) => setDateFilter(e.target.value)}
-                  className="px-2.5 py-1.5 text-xs bg-white border border-orange-300 rounded-lg tabular-nums font-semibold text-[#5C1F05] focus:outline-none focus:ring-2 focus:ring-[#F26722]/30"
+                  className="min-w-[126px] px-2.5 py-1.5 text-xs bg-white border border-orange-300 rounded-lg font-semibold text-[#5C1F05]"
                   aria-label={lang === 'bn' ? 'অগ্রিম সিরিয়ালের তারিখ বাছুন' : 'Pick any future date'}
                 />
                 <button
@@ -2079,7 +2201,8 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                 {formatSerialCode(editingApt.serialNumber, editingApt.serialType)}
               </h3>
               <p className="text-xs text-slate-500">
-                {editingApt.patientName} ({editingApt.patientMobile}) · {editingApt.doctorName} · {formatDisplayDate(editingApt.date)}
+                {editingApt.patientName}
+                {editingApt.patientMobile ? ` (${editingApt.patientMobile})` : ''} · {editingApt.doctorName} · {formatDisplayDate(editingApt.date)}
               </p>
             </div>
             <span className="text-xs font-mono text-slate-500">{editingApt.appointmentId}</span>
@@ -2090,11 +2213,10 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
               <label className="block text-xs font-medium text-[#5C1F05] mb-1">
                 {t.common.date} *
               </label>
-              <input
-                type="date"
+              <DateInput
                 value={editForm.date}
                 onChange={(e) => setEditForm({ ...editForm, date: e.target.value })}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg tabular-nums"
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
                 required
               />
             </div>
@@ -2153,14 +2275,13 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
             </div>
             <div>
               <label className="block text-xs font-medium text-[#5C1F05] mb-1">
-                {lang === 'bn' ? 'রোগীর মোবাইল *' : 'Patient Mobile *'}
+                {lang === 'bn' ? 'রোগীর মোবাইল (ঐচ্ছিক)' : 'Patient Mobile (optional)'}
               </label>
               <input
                 type="text"
                 value={editForm.patientMobile}
                 onChange={(e) => setEditForm({ ...editForm, patientMobile: e.target.value })}
                 className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg tabular-nums"
-                required
               />
             </div>
             <div>
@@ -2354,10 +2475,20 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                 <button
                   type="button"
                   onClick={async () => {
+                    const ok = await confirm({
+                      title: lang === 'bn' ? 'সতর্কতা! সিরিয়াল বাতিল করবেন?' : 'Warning! Cancel Serial?',
+                      message:
+                        lang === 'bn'
+                          ? `${editingApt.patientName}-এর সিরিয়াল ${formatSerialCode(editingApt.serialNumber, editingApt.serialType)} (${editingApt.doctorName}, তারিখ: ${formatDisplayDate(editingApt.date)}) বাতিল করতে চান?`
+                          : `Are you sure you want to cancel serial ${formatSerialCode(editingApt.serialNumber, editingApt.serialType)} for ${editingApt.patientName} (${formatDisplayDate(editingApt.date)})?`,
+                      confirmText: lang === 'bn' ? 'হ্যাঁ, বাতিল করুন' : 'Yes, Cancel',
+                      cancelText: lang === 'bn' ? 'না, ফিরে যান' : 'No, Keep',
+                    });
+                    if (!ok) return;
                     await quickUpdateStatus(editingApt, 'Cancelled', editingApt.attendanceStatus);
                     setEditingApt(null);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100 cursor-pointer"
                 >
                   <XCircle className="w-3.5 h-3.5" />
                   {lang === 'bn' ? 'এই সিরিয়াল বাতিল করুন' : 'Cancel This Serial'}
@@ -2582,11 +2713,10 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
               <label className="block text-xs font-semibold text-[#5C1F05] mb-1">
                 {lang === 'bn' ? '১. তারিখ *' : '1. Date *'}
               </label>
-              <input
-                type="date"
+              <DateInput
                 value={form.date}
                 onChange={(e) => setForm({ ...form, date: e.target.value })}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-[#F26722]/30 focus:border-[#F26722]"
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg"
                 required
               />
             </div>
@@ -3060,14 +3190,13 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
 
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    {lang === 'bn' ? 'রোগীর মোবাইল *' : 'Patient Mobile *'}
+                    {lang === 'bn' ? 'রোগীর মোবাইল (ঐচ্ছিক)' : 'Patient Mobile (optional)'}
                   </label>
                   <input
                     type="text"
                     value={form.patientMobile}
                     onChange={(e) => setForm({ ...form, patientMobile: e.target.value })}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
-                    required
                   />
                 </div>
 
@@ -3491,7 +3620,7 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                             ) : null}
                           </td>
                           <td className="py-1.5 px-2 border-r border-slate-400 tabular-nums">
-                            {a.patientMobile}
+                            {a.patientMobile || '-'}
                           </td>
                           <td className="py-1.5 px-2 border-r border-slate-400 text-[10.5px] leading-snug">
                             {attrLines.length > 0
@@ -3604,7 +3733,7 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                             ) : null}
                           </td>
                           <td className="py-1.5 px-2 border-r border-slate-400 tabular-nums">
-                            {a.patientMobile}
+                            {a.patientMobile || '-'}
                           </td>
                           <td className="py-1.5 px-2 border-r border-slate-400 text-[10.5px] leading-snug">
                             {attrLines.length > 0
@@ -3723,7 +3852,9 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                       )}
                       <td className="py-3 px-4">
                         <p className="font-semibold text-slate-900">{apt.patientName}</p>
-                        <p className="text-xs text-slate-500 tabular-nums">{apt.patientMobile} · {apt.patientId}</p>
+                        <p className="text-xs text-slate-500 tabular-nums">
+                          {apt.patientMobile ? `${apt.patientMobile} · ` : ''}{apt.patientId}
+                        </p>
                         {apt.patientAddress && (
                           <p className="text-[11.5px] text-slate-500">{apt.patientAddress}</p>
                         )}
@@ -3773,6 +3904,14 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
+                            onClick={() => openSerialSlipPrint(apt)}
+                            className="p-1.5 rounded-lg border border-orange-200 text-[#C9480B] hover:bg-orange-50 cursor-pointer"
+                            title={lang === 'bn' ? 'সিরিয়াল টোকেন / স্লিপ প্রিন্ট' : 'Print Serial Slip'}
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => quickUpdateStatus(apt, 'Completed', 'Present')}
                             className="p-1.5 rounded-lg border border-[#F7941D]/35 text-[#047857] hover:bg-[#FFF8EB]"
                             title={lang === 'bn' ? 'উপস্থিত ও সম্পন্ন' : 'Mark Present & Completed'}
@@ -3802,40 +3941,26 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
                             <UserX className="w-3.5 h-3.5" />
                           </button>
                           {apt.appointmentStatus !== 'Cancelled' ? (
-                            confirmCancelDocId === aptDocId ? (
-                              <div className="inline-flex items-center gap-1 bg-rose-50 border border-rose-300 rounded-lg px-2 py-0.5 text-[11.5px]">
-                                <span className="text-rose-800 font-semibold">
-                                  {lang === 'bn' ? 'বাতিল?' : 'Cancel?'}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    await quickUpdateStatus(apt, 'Cancelled', apt.attendanceStatus);
-                                    setConfirmCancelDocId(null);
-                                  }}
-                                  className="text-rose-700 font-bold hover:underline"
-                                >
-                                  {t.common.yes}
-                                </button>
-                                <span className="text-slate-400">/</span>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmCancelDocId(null)}
-                                  className="text-slate-600 hover:underline"
-                                >
-                                  {t.common.no}
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmCancelDocId(aptDocId)}
-                                className="p-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50"
-                                title={lang === 'bn' ? 'সিরিয়াল বাতিল করুন' : 'Cancel Serial'}
-                              >
-                                <XCircle className="w-3.5 h-3.5" />
-                              </button>
-                            )
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const ok = await confirm({
+                                  title: lang === 'bn' ? 'সতর্কতা! সিরিয়াল বাতিল করবেন?' : 'Warning! Cancel Serial?',
+                                  message:
+                                    lang === 'bn'
+                                      ? `${apt.patientName}-এর সিরিয়াল ${formatSerialCode(apt.serialNumber, apt.serialType)} (${apt.doctorName}, তারিখ: ${formatDisplayDate(apt.date)}) বাতিল করতে চান?`
+                                      : `Are you sure you want to cancel serial ${formatSerialCode(apt.serialNumber, apt.serialType)} for ${apt.patientName} (${formatDisplayDate(apt.date)})?`,
+                                  confirmText: lang === 'bn' ? 'হ্যাঁ, বাতিল করুন' : 'Yes, Cancel',
+                                  cancelText: lang === 'bn' ? 'না, ফিরে যান' : 'No, Keep',
+                                });
+                                if (!ok) return;
+                                await quickUpdateStatus(apt, 'Cancelled', apt.attendanceStatus);
+                              }}
+                              className="p-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 cursor-pointer"
+                              title={lang === 'bn' ? 'সিরিয়াল বাতিল করুন' : 'Cancel Serial'}
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                            </button>
                           ) : (
                             <button
                               type="button"

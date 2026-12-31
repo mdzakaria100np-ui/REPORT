@@ -17,7 +17,10 @@ import {
   Search,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useConfirm } from '../context/ConfirmContext';
 import { useHospitalData } from '../context/HospitalDataContext';
+import { DateInput } from '../components/DateInput';
+import { formatMonthLabel, MonthInput } from '../components/MonthInput';
 import { TRANSLATIONS } from '../i18n/translations';
 import {
   DeliveryMethod,
@@ -62,6 +65,7 @@ interface GroupedDelivery {
   deliveredItems: ReportDelivery[];
   cancelledItems: ReportDelivery[];
   deliveredByNames: string[];
+  receivedByNames: string[];
   methods: DeliveryMethod[];
   latestDeliveryDate: string;
   latestDeliveryTime: string;
@@ -75,6 +79,7 @@ interface ReportDeliveryPageProps {
 
 export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
   const { lang, userAccount, demoMode, settings, isSuperAdmin } = useAuth();
+  const confirm = useConfirm();
   const {
     reportDeliveries,
     reportEntries,
@@ -107,6 +112,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
   const [reportIdInput, setReportIdInput] = useState('');
   const [selectedCategories, setSelectedCategories] = useState<ReportCategory[]>([]);
   const [deliveredBy, setDeliveredBy] = useState(userAccount?.fullName || '');
+  const [receivedBy, setReceivedBy] = useState('');
   const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethod>('Direct Counter Delivery');
   const [whatsappRecipient, setWhatsappRecipient] = useState('');
   const [whatsappConfirmationStatus, setWhatsappConfirmationStatus] =
@@ -186,6 +192,9 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
       const deliveredByNames = Array.from(
         new Set(deliveredItems.map((i) => (i.deliveredBy || '').trim()).filter(Boolean))
       );
+      const receivedByNames = Array.from(
+        new Set(deliveredItems.map((i) => (i.receivedBy || '').trim()).filter(Boolean))
+      );
       const methods = Array.from(new Set(deliveredItems.map((i) => i.deliveryMethod)));
 
       let overallStatus: GroupedDelivery['overallStatus'] = 'Pending';
@@ -205,6 +214,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
         deliveredItems,
         cancelledItems,
         deliveredByNames,
+        receivedByNames,
         methods,
         latestDeliveryDate: latestDelivered?.deliveryDate || '',
         latestDeliveryTime: latestDelivered?.deliveryTime || '',
@@ -258,6 +268,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
       setDeliveryDate(getDhakaDateString());
       setDeliveryTime(getDhakaDisplayTime());
       setDeliveredBy(userAccount?.fullName || '');
+      setReceivedBy('');
       setDeliveryMethod('Direct Counter Delivery');
       setWhatsappConfirmationStatus('Not Applicable');
       setNotes('');
@@ -313,6 +324,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
     const names = new Set<string>();
     reportDeliveries.forEach((d) => {
       if (d.deliveredBy) names.add(d.deliveredBy);
+      if (d.receivedBy) names.add(d.receivedBy);
     });
     return Array.from(names).sort((a, b) => a.localeCompare(b));
   }, [reportDeliveries]);
@@ -384,6 +396,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
             i.reportCategory.toLowerCase().includes(q) ||
             getReportCategoryLabel(i.reportCategory, 'bn').toLowerCase().includes(q) ||
             (i.deliveredBy || '').toLowerCase().includes(q) ||
+            (i.receivedBy || '').toLowerCase().includes(q) ||
             (i.patientName || '').toLowerCase().includes(q) ||
             (i.patientMobile || '').includes(q)
         )
@@ -485,6 +498,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
     setSaving(true);
     try {
       const safeDeliveredBy = deliveredBy.trim();
+      const safeReceivedBy = receivedBy.trim();
       const safeWhatsapp = whatsappRecipient.trim();
       const safeWaStatus: WhatsappConfirmStatus =
         deliveryMethod === 'WhatsApp Delivery' ? whatsappConfirmationStatus : 'Not Applicable';
@@ -506,6 +520,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
                 deliveryDate,
                 deliveryTime,
                 deliveredBy: safeDeliveredBy,
+                ...(safeReceivedBy ? { receivedBy: safeReceivedBy } : {}),
                 deliveryMethod,
                 whatsappRecipient: safeWhatsapp,
                 whatsappConfirmationStatus: safeWaStatus,
@@ -524,7 +539,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
                 patientMobile: '',
                 reportCategory: cat,
                 reportType: catLabel,
-                receivedBy: safeDeliveredBy,
+                receivedBy: safeReceivedBy,
                 deliveredBy: safeDeliveredBy,
                 deliveryMethod,
                 whatsappRecipient: safeWhatsapp,
@@ -543,6 +558,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
                 ...nextEntries[eIdx],
                 currentStatus: 'Delivered',
                 deliveredBy: safeDeliveredBy,
+                ...(safeReceivedBy ? { receivedBy: safeReceivedBy } : {}),
                 remarks: notes.trim(),
               };
             } else {
@@ -556,7 +572,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
                 patientMobile: '',
                 reportCategory: cat,
                 reportType: catLabel,
-                receivedBy: safeDeliveredBy,
+                receivedBy: safeReceivedBy,
                 deliveredBy: safeDeliveredBy,
                 currentStatus: 'Delivered',
                 remarks: notes.trim(),
@@ -583,6 +599,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
             existingDocIdsByCategory,
             deliveryTime,
             deliveredBy: safeDeliveredBy,
+            receivedBy: safeReceivedBy,
             deliveryMethod,
             whatsappRecipient: safeWhatsapp,
             whatsappConfirmationStatus: safeWaStatus,
@@ -600,6 +617,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
       );
       setReportIdInput('');
       setSelectedCategories([]);
+      setReceivedBy('');
       setNotes('');
       setShowDeliverForm(false);
     } catch (err) {
@@ -684,6 +702,22 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
 
     setSaving(true);
     try {
+      if (
+        editDeliveryForm.deliveryStatus === 'Cancelled' &&
+        editingDelivery.deliveryStatus !== 'Cancelled'
+      ) {
+        const ok = await confirm({
+          title: lang === 'bn' ? 'ডেলিভারি বাতিলের সতর্কতা' : 'Confirm Cancel Delivery',
+          message:
+            lang === 'bn'
+              ? `আপনি কি রিপোর্ট আইডি "${editingDelivery.reportId}"-এর ডেলিভারি বাতিল (Cancelled) করতে চান?`
+              : `Are you sure you want to cancel delivery for report "${editingDelivery.reportId}"?`,
+          confirmText: lang === 'bn' ? 'হ্যাঁ, বাতিল করুন' : 'Yes, Cancel',
+          cancelText: lang === 'bn' ? 'না, ফিরে যান' : 'No, Keep',
+          variant: 'danger',
+        });
+        if (!ok) return;
+      }
       const docKey = getReportDocKey(editingDelivery);
       const updates = {
         patientName: editDeliveryForm.patientName.trim() || '-',
@@ -749,6 +783,19 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
   };
 
   const handleArchive = async (item: ReportDelivery) => {
+    const ok = await confirm({
+      title: lang === 'bn' ? 'সতর্কতা! রিপোর্ট ডেলিভারি আর্কাইভ করবেন?' : 'Warning! Archive Report Delivery?',
+      message:
+        lang === 'bn'
+          ? `রিপোর্ট আইডি "${item.reportId}" (${getReportCategoryLabel(item.reportCategory, lang)}) আর্কাইভ করতে চান?`
+          : `Are you sure you want to archive report delivery "${item.reportId}" (${getReportCategoryLabel(item.reportCategory, lang)})?`,
+      confirmText: lang === 'bn' ? 'হ্যাঁ, আর্কাইভ করুন' : 'Yes, Archive',
+      cancelText: lang === 'bn' ? 'না, ফিরে যান' : 'No, Keep',
+    });
+    if (!ok) {
+      setConfirmArchiveKey(null);
+      return;
+    }
     const docKey = getReportDocKey(item);
     try {
       if (demoMode) {
@@ -799,7 +846,8 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
             g.pendingItems.map((i) => getReportCategoryLabel(i.reportCategory, lang)).join(', ') || '-',
         },
         { header: 'Delivery Method', value: (g) => g.methods.join(', ') || '-' },
-        { header: 'Delivered By', value: (g) => g.deliveredByNames.join(', ') || '-' },
+        { header: 'Delivered By (কে দিল)', value: (g) => g.deliveredByNames.join(', ') || '-' },
+        { header: 'Received By (কে নিল)', value: (g) => g.receivedByNames.join(', ') || '-' },
         {
           header: 'Delivery Date/Time',
           value: (g) =>
@@ -815,7 +863,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
     periodMode === 'daily'
       ? `${t.common.date}: ${formatDisplayDate(dateFilter)}`
       : periodMode === 'monthly'
-      ? `${t.common.month}: ${monthFilter}`
+      ? `${t.common.month}: ${formatMonthLabel(monthFilter, lang)}`
       : lang === 'bn'
       ? 'সকল সময়কাল'
       : 'All Dates';
@@ -918,22 +966,16 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
             {periodMode === 'daily' && (
               <div className="relative">
                 <Calendar className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="date"
+                <DateInput
                   value={dateFilter}
                   onChange={(e) => setDateFilter(e.target.value)}
-                  className="pl-8 pr-2.5 py-1.5 text-xs border border-slate-300 rounded-lg tabular-nums bg-white"
+                  className="min-w-[126px] pl-8 pr-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
                 />
               </div>
             )}
 
             {periodMode === 'monthly' && (
-              <input
-                type="month"
-                value={monthFilter}
-                onChange={(e) => setMonthFilter(e.target.value)}
-                className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg tabular-nums bg-white"
-              />
+              <MonthInput value={monthFilter} onChange={setMonthFilter} />
             )}
           </div>
 
@@ -1088,16 +1130,15 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
                 {lang === 'bn' ? 'তারিখ *' : 'Date *'}
               </label>
-              <input
-                type="date"
+              <DateInput
                 value={deliveryDate}
                 onChange={(e) => setDeliveryDate(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                 required
               />
             </div>
@@ -1132,7 +1173,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                {lang === 'bn' ? 'কে ডেলিভারি দিলেন (নাম) *' : 'Delivered By *'}
+                {lang === 'bn' ? 'কে দিল (ডেলিভারিকারী) *' : 'Delivered By *'}
               </label>
               <input
                 type="text"
@@ -1143,6 +1184,27 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
                 required
               />
               <datalist id="delivery-staff-list">
+                {staff.map((s) => (
+                  <option key={s.staffId} value={s.name} />
+                ))}
+              </datalist>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                {lang === 'bn' ? 'কে নিল (গ্রহণকারী)' : 'Received By'}
+              </label>
+              <input
+                type="text"
+                list="report-receiver-list"
+                value={receivedBy}
+                onChange={(e) => setReceivedBy(e.target.value)}
+                placeholder={lang === 'bn' ? 'রোগী নিজে / আত্মীয় / নাম' : 'Patient / relative / name'}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-medium"
+              />
+              <datalist id="report-receiver-list">
+                <option value={lang === 'bn' ? 'রোগী নিজে' : 'Self (Patient)'} />
+                <option value={lang === 'bn' ? 'পরিবারের সদস্য' : 'Family Member'} />
                 {staff.map((s) => (
                   <option key={s.staffId} value={s.name} />
                 ))}
@@ -1431,7 +1493,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'ডেলিভারিকারী' : 'Delivered By'}
+                {lang === 'bn' ? 'কে দিল (ডেলিভারিকারী)' : 'Delivered By'}
               </label>
               <input
                 type="text"
@@ -1449,13 +1511,26 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                {lang === 'bn' ? 'ডেলিভারির তারিখ' : 'Delivery Date'}
+                {lang === 'bn' ? 'কে নিল (গ্রহণকারী)' : 'Received By'}
               </label>
               <input
-                type="date"
+                type="text"
+                list="report-receiver-list"
+                value={editDeliveryForm.receivedBy}
+                onChange={(e) => setEditDeliveryForm({ ...editDeliveryForm, receivedBy: e.target.value })}
+                placeholder={lang === 'bn' ? 'রোগী নিজে / আত্মীয় / নাম' : 'Patient / relative / name'}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                {lang === 'bn' ? 'ডেলিভারির তারিখ' : 'Delivery Date'}
+              </label>
+              <DateInput
                 value={editDeliveryForm.deliveryDate}
                 onChange={(e) => setEditDeliveryForm({ ...editDeliveryForm, deliveryDate: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg tabular-nums"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               />
             </div>
 
@@ -1588,7 +1663,8 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
                   <th className="py-2 px-3 font-semibold">{lang === 'bn' ? 'ক্যাটাগরি' : 'Category'}</th>
                   <th className="py-2 px-3 font-semibold">{t.common.status}</th>
                   <th className="py-2 px-3 font-semibold">{lang === 'bn' ? 'মাধ্যম' : 'Method'}</th>
-                  <th className="py-2 px-3 font-semibold">{lang === 'bn' ? 'কে ডেলিভারি দিল' : 'Delivered By'}</th>
+                  <th className="py-2 px-3 font-semibold">{lang === 'bn' ? 'কে দিল' : 'Delivered By'}</th>
+                  <th className="py-2 px-3 font-semibold">{lang === 'bn' ? 'কে নিল' : 'Received By'}</th>
                   <th className="py-2 px-3 font-semibold">{lang === 'bn' ? 'তারিখ ও সময়' : 'Date & Time'}</th>
                   {isSuperAdmin && (
                     <th className="py-2 px-3 font-semibold text-right">{t.common.actions}</th>
@@ -1626,6 +1702,9 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
                       </td>
                       <td className="py-2 px-3 font-medium text-slate-900">
                         {item.deliveredBy || '-'}
+                      </td>
+                      <td className="py-2 px-3 font-medium text-slate-900">
+                        {item.receivedBy || '-'}
                       </td>
                       <td className="py-2 px-3 tabular-nums text-slate-600">
                         {item.deliveryDate
@@ -1734,7 +1813,8 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
                   <th className="py-2 px-2">{lang === 'bn' ? 'কী কী রিপোর্ট এসেছে' : 'Arrived'}</th>
                   <th className="py-2 px-2">{lang === 'bn' ? 'কী কী ডেলিভারি হয়েছে' : 'Delivered'}</th>
                   <th className="py-2 px-2">{lang === 'bn' ? 'মাধ্যম' : 'Method'}</th>
-                  <th className="py-2 px-2">{lang === 'bn' ? 'কে ডেলিভারি দিল' : 'Delivered By'}</th>
+                  <th className="py-2 px-2">{lang === 'bn' ? 'কে দিল' : 'Delivered By'}</th>
+                  <th className="py-2 px-2">{lang === 'bn' ? 'কে নিল' : 'Received By'}</th>
                   <th className="py-2 px-2">{lang === 'bn' ? 'সময়' : 'Time'}</th>
                 </tr>
               </thead>
@@ -1755,6 +1835,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
                     </td>
                     <td className="py-1.5 px-2">{g.methods.join(', ') || '-'}</td>
                     <td className="py-1.5 px-2 font-medium">{g.deliveredByNames.join(', ') || '-'}</td>
+                    <td className="py-1.5 px-2 font-medium">{g.receivedByNames.join(', ') || '-'}</td>
                     <td className="py-1.5 px-2 tabular-nums">
                       {g.latestDeliveryDate
                         ? formatDisplayDateTime(g.latestDeliveryDate, g.latestDeliveryTime, ' ')
@@ -1781,7 +1862,7 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
                   </th>
                   <th className="py-3 px-4 font-semibold">{lang === 'bn' ? 'অবস্থা' : 'Status'}</th>
                   <th className="py-3 px-4 font-semibold">
-                    {lang === 'bn' ? 'মাধ্যম ও কে ডেলিভারি দিল' : 'Method & Delivered By'}
+                    {lang === 'bn' ? 'কে দিল, কে নিল ও মাধ্যম' : 'Delivered / Received & Method'}
                   </th>
                   <th className="py-3 px-4 font-semibold text-right">{t.common.actions}</th>
                 </tr>
@@ -1887,12 +1968,27 @@ export function ReportDeliveryPage({ onToast }: ReportDeliveryPageProps) {
                       )}
                     </td>
                     <td className="py-3 px-4 text-xs">
-                      {group.deliveredByNames.length > 0 ? (
+                      {group.deliveredByNames.length > 0 || group.receivedByNames.length > 0 ? (
                         <div className="space-y-0.5">
-                          <p className="font-semibold text-slate-900">
-                            {group.deliveredByNames.join(', ')}
+                          <p className="text-slate-900">
+                            <span className="text-slate-500 font-medium">
+                              {lang === 'bn' ? 'দিল: ' : 'By: '}
+                            </span>
+                            <span className="font-semibold">
+                              {group.deliveredByNames.join(', ') || '-'}
+                            </span>
                           </p>
-                          <p className="text-slate-600">{group.methods.join(', ')}</p>
+                          <p className="text-slate-900">
+                            <span className="text-slate-500 font-medium">
+                              {lang === 'bn' ? 'নিল: ' : 'To: '}
+                            </span>
+                            <span className="font-semibold">
+                              {group.receivedByNames.join(', ') || '-'}
+                            </span>
+                          </p>
+                          {group.methods.length > 0 && (
+                            <p className="text-slate-600">{group.methods.join(', ')}</p>
+                          )}
                           {group.latestDeliveryDate && (
                             <p className="text-slate-500 tabular-nums">
                               {formatDisplayDateTime(group.latestDeliveryDate, group.latestDeliveryTime, ' ')}

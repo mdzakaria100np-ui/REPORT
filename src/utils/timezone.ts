@@ -155,14 +155,10 @@ export function getWeekdayFromDateString(dateStr: string): { key: WeekdayKey; la
 
 export function formatFullDateWithDay(dateStr: string, lang: Language): string {
   const [y, m, d] = (dateStr || '').split('-').map(Number);
-  if (!y || !m || !d) return dateStr;
+  if (!y || !m || !d) return formatDisplayDate(dateStr, '');
   const weekday = getWeekdayFromDateString(dateStr);
-  const monthName = getMonthName(m, lang);
-  if (lang === 'bn') {
-    const bnDigits = (n: string) => n.replace(/\d/g, (ch) => '০১২৩৪৫৬৭৮৯'[Number(ch)]);
-    return `${weekday.labelBn}, ${bnDigits(String(d))} ${monthName} ${bnDigits(String(y))}`;
-  }
-  return `${weekday.labelEn}, ${d} ${monthName} ${y}`;
+  const dmy = formatDisplayDate(dateStr);
+  return lang === 'bn' ? `${weekday.labelBn}, ${dmy}` : `${weekday.labelEn}, ${dmy}`;
 }
 
 export function shiftDateString(dateStr: string, deltaDays: number): string {

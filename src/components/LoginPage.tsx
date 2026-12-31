@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { TRANSLATIONS } from '../i18n/translations';
+import { PWAInstallButton } from './PWAInstallButton';
 import { isSupabaseConfigured, resendStaffVerificationEmail } from '../lib/supabase';
 
 import enhancedPortraitUrl from '../assets/images/chairman_portrait_enhanced_1798604426130.jpg';
@@ -445,6 +446,7 @@ export function LoginPage() {
                 <span className="inline-block px-2 py-0.5 rounded bg-[#F26722] text-white font-extrabold tabular-nums tracking-tight">
                   © V2026.12.1
                 </span>
+                <PWAInstallButton variant="login" />
               </div>
               <span className="font-bold text-[#F26722]">
                 Creative &amp; Design: Md Zakaria. Mobile- 01958-562821

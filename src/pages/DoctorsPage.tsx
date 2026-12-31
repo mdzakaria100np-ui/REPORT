@@ -23,6 +23,7 @@ import {
 } from '../utils/timezone';
 import { exportToExcel } from '../utils/exportUtils';
 import { PrintReportLayout } from '../components/PrintReportLayout';
+import { DateInput } from '../components/DateInput';
 import { PcDoctorsDirectoryTab } from '../components/PcDoctorsDirectoryTab';
 import { getAllPcDoctors } from '../data/pcDoctors';
 import { DAY_LABELS_BN, formatChamberDaysLabel } from '../data/chamberDoctors';
@@ -790,8 +791,7 @@ export function DoctorsPage({ onToast }: DoctorsPageProps) {
                   : 'Extra Chamber Dates (Outside regular days)'}
               </label>
               <div className="flex items-center gap-2">
-                <input
-                  type="date"
+                <DateInput
                   value={newExtraDate}
                   onChange={(e) => setNewExtraDate(e.target.value)}
                   className="flex-1 px-3 py-1.5 text-xs bg-white border border-emerald-300 rounded-lg tabular-nums"
@@ -836,16 +836,14 @@ export function DoctorsPage({ onToast }: DoctorsPageProps) {
                   : 'Off / Unavailable Date or Week'}
               </label>
               <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="date"
+                <DateInput
                   value={newOffStart}
                   onChange={(e) => setNewOffStart(e.target.value)}
                   className="flex-1 min-w-[125px] px-2.5 py-1.5 text-xs bg-white border border-rose-300 rounded-lg tabular-nums"
                   title={lang === 'bn' ? 'শুরুর তারিখ' : 'Start date'}
                 />
                 <span className="text-[11px] text-slate-500">{lang === 'bn' ? 'থেকে' : 'to'}</span>
-                <input
-                  type="date"
+                <DateInput
                   value={newOffEnd}
                   min={newOffStart || undefined}
                   onChange={(e) => setNewOffEnd(e.target.value)}
