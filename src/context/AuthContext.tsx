@@ -36,7 +36,7 @@ export const DEFAULT_SETTINGS: Omit<
   'createdBy' | 'updatedBy' | 'createdAt' | 'updatedAt'
 > = {
   hospitalNameEn: 'LB HOSPITAL & DIAGNOSTIC CENTER',
-  hospitalNameBn: 'এলবি হাসপাতাল ও ডায়াগনস্টিক সেন্টার',
+  hospitalNameBn: 'এলবি হাসপাতাল এন্ড ডায়াগনস্টিক সেন্টার',
   softwareTitleEn: 'LB Hospital Report Delivery & Counter Management System',
   softwareTitleBn: 'এলবি হাসপাতাল রিপোর্ট ডেলিভারি ও কাউন্টার ম্যানেজমেন্ট সিস্টেম',
   addressEn: 'FM Tower, Noapara, Abhaynagar, Jashore.',
@@ -288,7 +288,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             rawLoaded.phone.includes('500888')
               ? '01711-488344'
               : rawLoaded.phone;
-          const loaded: HospitalSettings = { ...rawLoaded, phone: normalizedPhone };
+          const normalizedNameBn = rawLoaded.hospitalNameBn
+            ? rawLoaded.hospitalNameBn
+                .replace(/এলবি হাসপাতাল ও ডায়াগনস্টিক/g, 'এলবি হাসপাতাল এন্ড ডায়াগনস্টিক')
+                .replace(/এলবি হাসপাতাল ও ডায়াগনস্টিক/g, 'এলবি হাসপাতাল এন্ড ডায়াগনস্টিক')
+            : DEFAULT_SETTINGS.hospitalNameBn;
+          const loaded: HospitalSettings = {
+            ...rawLoaded,
+            hospitalNameBn: normalizedNameBn,
+            phone: normalizedPhone,
+          };
           setSettings(loaded);
           if (
             !userToggledLangRef.current &&

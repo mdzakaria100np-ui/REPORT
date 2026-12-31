@@ -88,7 +88,7 @@ export function DiseaseTestGuideSection({
               </h3>
               <p className="text-[11.5px] text-[#7A2B06]">
                 {lang === 'bn'
-                  ? 'এলবি হাসপাতাল ও ডায়াগনস্টিক সেন্টারের অফিসিয়াল গাইড — রোগ বা টেস্টের নাম দিয়ে দ্রুত খুঁজুন।'
+                  ? 'এলবি হাসপাতাল এন্ড ডায়াগনস্টিক সেন্টারের অফিসিয়াল গাইড — রোগ বা টেস্টের নাম দিয়ে দ্রুত খুঁজুন।'
                   : 'Official LB Hospital quick reference guide — search by condition or test name.'}
               </p>
             </div>

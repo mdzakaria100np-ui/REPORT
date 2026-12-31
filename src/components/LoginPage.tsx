@@ -165,7 +165,7 @@ export function LoginPage() {
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 border border-white/40 text-[11.5px] font-bold tracking-wide text-[#FFF6DE] max-w-full">
                   <Building2 className="w-3.5 h-3.5 text-[#FFE699] shrink-0" />
                   <span className="truncate">
-                    {lang === 'bn' ? 'এলবি হাসপাতাল ও ডায়াগনস্টিক' : 'LB HOSPITAL & DIAGNOSTIC'}
+                    {lang === 'bn' ? 'এলবি হাসপাতাল এন্ড ডায়াগনস্টিক' : 'LB HOSPITAL & DIAGNOSTIC'}
                   </span>
                 </div>
 
@@ -180,7 +180,7 @@ export function LoginPage() {
                     {lang === 'bn' ? 'এলবি ' : 'LB '}
                   </span>
                   <span className="text-white">
-                    {lang === 'bn' ? 'হাসপাতাল ও' : 'Hospital &'}
+                    {lang === 'bn' ? 'হাসপাতাল এন্ড' : 'Hospital &'}
                   </span>
                   <br />
                   <span className="text-white">
@@ -444,7 +444,7 @@ export function LoginPage() {
             <div className="mt-8 pt-4 border-t border-orange-100 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
               <div className="flex items-center gap-2.5">
                 <span className="inline-block px-2 py-0.5 rounded bg-[#F26722] text-white font-extrabold tabular-nums tracking-tight">
-                  © V2026.12.1
+                  © V2026.12.7
                 </span>
                 <PWAInstallButton variant="login" />
               </div>

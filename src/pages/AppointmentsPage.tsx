@@ -1163,7 +1163,7 @@ export function AppointmentsPage({ onToast }: AppointmentsPageProps) {
     const serialBadge = formatSerialCode(slipApt.serialNumber, slipApt.serialType);
     const hospitalTitle =
       lang === 'bn'
-        ? settings?.hospitalNameBn || 'এলবি হাসপাতাল ও ডায়াগনস্টিক সেন্টার'
+        ? settings?.hospitalNameBn || 'এলবি হাসপাতাল এন্ড ডায়াগনস্টিক সেন্টার'
         : settings?.hospitalNameEn || 'LB Hospital & Diagnostic Center';
     const hospitalAddr =
       lang === 'bn'

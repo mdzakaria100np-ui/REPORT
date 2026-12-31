@@ -81,7 +81,7 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
                       : 'Install App on Phone'}
                   </h3>
                   <p className="text-[11.5px] text-slate-500">
-                    {lang === 'bn' ? 'এলবি হাসপাতাল ও ডায়াগনস্টিক সেন্টার' : 'LB Hospital & Diagnostic Center'}
+                    {lang === 'bn' ? 'এলবি হাসপাতাল এন্ড ডায়াগনস্টিক সেন্টার' : 'LB Hospital & Diagnostic Center'}
                   </p>
                 </div>
               </div>

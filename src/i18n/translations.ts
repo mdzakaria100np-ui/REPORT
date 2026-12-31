@@ -127,7 +127,7 @@ export interface TranslationPack {
 
 export const TRANSLATIONS: Record<Language, TranslationPack> = {
   bn: {
-    hospitalName: 'এলবি হাসপাতাল ও ডায়াগনস্টিক সেন্টার',
+    hospitalName: 'এলবি হাসপাতাল এন্ড ডায়াগনস্টিক সেন্টার',
     softwareTitle: 'এলবি হাসপাতাল রিপোর্ট ডেলিভারি ও কাউন্টার ম্যানেজমেন্ট সিস্টেম',
     hospitalAddress: 'FM টাওয়ার। নওয়াপাড়া। অভয়নগর। যশোর।',
     login: {
@@ -235,7 +235,7 @@ export const TRANSLATIONS: Record<Language, TranslationPack> = {
     },
     dashboard: {
       title: 'মূল ড্যাশবোর্ড',
-      subtitle: 'এলবি হাসপাতাল ও ডায়াগনস্টিক সেন্টার',
+      subtitle: 'এলবি হাসপাতাল এন্ড ডায়াগনস্টিক সেন্টার',
       totalAppointments: 'আজকের মোট অ্যাপয়েন্টমেন্ট',
       actualAttendance: 'আজকের প্রকৃত উপস্থিত রোগী',
       absentPatients: 'আজকের অনুপস্থিত রোগী',
